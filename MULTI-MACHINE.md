@@ -311,9 +311,12 @@ enforce three rules:
    `iab bind <instance> <machine>`, which also moves it. A refused
    operation leaves no binding behind. `iab machines` lists each
    machine's instances.
-2. **Orchestrator operations**: cancel, requeue, rename, forced publish,
-   broadcast to a pattern (`*`, `harness@*`…). Reserved to the
+2. **Orchestrator operations**: cancel, requeue, rename, retire, forced
+   publish, broadcast to a pattern (`*`, `harness@*`…). Reserved to the
    principals of `policy.orchestrators` — the admin machines by default.
+   Merging a retired instance into another machine's instance needs an
+   admin machine; the successor must accept work from the caller
+   (`accepts_from`), since it receives the queued tasks.
 3. **`accepts_from`**: who may push work or send a message (a
    notification, every recipient of a broadcast) to whom — the main
    defence against a prompt injection travelling from one machine's

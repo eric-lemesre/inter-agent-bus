@@ -327,6 +327,7 @@ fn operation(name: &str, args: &Args, client: Option<&Client>) -> Result<String,
             a.opt_text("model"),
         ),
         "rename_agent" => bus.rename_agent(a.text("old"), a.text("new")),
+        "retire_agent" => bus.retire_agent(a.text("name"), a.text("into"), a.text("reason"), a.flag("undo")),
         "push_task" => bus.push_task(
             a.text("target_agent"),
             a.text("task_id"),
@@ -367,7 +368,7 @@ fn operation(name: &str, args: &Args, client: Option<&Client>) -> Result<String,
             a.opt_text("capabilities"),
             a.opt_text("model"),
         ),
-        "list_presence" => bus.list_presence(),
+        "list_presence" => bus.list_presence(a.flag("include_retired")),
         "announce" => bus.announce(a.text("author"), a.text("topic"), a.text("message")),
         // since_seq -1 is server.py's "not given": None reads from the
         // agent's cursor, 0 is a pure read from the beginning.
@@ -452,7 +453,7 @@ mod tests {
         let mut names: Vec<_> = TOOLS.iter().map(|s| s.name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 24);
+        assert_eq!(names.len(), 25);
     }
 
     #[test]

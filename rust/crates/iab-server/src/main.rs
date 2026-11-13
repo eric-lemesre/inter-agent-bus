@@ -1,4 +1,4 @@
-//! Native MCP server of the inter-agent bus: the 24 tools of
+//! Native MCP server of the inter-agent bus: the 25 tools of
 //! `servers/shared_memory/server.py`, over stdio, on the same database
 //! (`CONTRAT.md`, § 12). Every agent client spawns its own instance;
 //! sharing happens through the database. No state logic here.

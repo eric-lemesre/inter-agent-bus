@@ -835,7 +835,18 @@ with tempfile.TemporaryDirectory() as tmp:
     r = bus.poll("dup")
     check("an ambiguous bare harness is refused before the core is reached",
           r.startswith("ERROR") and "ambiguous" in r, r)
+    bus.register_agent("leaving@gamma", "to retire")
+    r = bus.retire_agent("leaving@gamma", into="dup@two")
+    check("a member machine cannot merge into another machine's instance",
+          r.startswith("ERROR") and "admin" in r, r)
+    r = bus.retire_agent("leaving@gamma", into="renamed@gamma", reason="hub test")
+    check("an orchestrator machine merges its own instances", r.startswith("OK"), r)
+    check("…and the retired name is refused through the hub, successor named",
+          "renamed@gamma" in bus.poll("leaving@gamma"))
     server.authz = authz.Authz(None)
+    r = bus.retire_agent("renamed@gamma")
+    check("retire is an orchestrator operation",
+          r.startswith("ERROR") and "orchestrator" in r, r)
     try:
         authz.Authz({"accepts_from": {"kimi@*": "machine:alpha"}})
         refused = False

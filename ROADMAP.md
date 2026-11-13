@@ -454,6 +454,35 @@ Python and Rust together:
 - **`launch.after_seconds`** — a supervisor stands in for a machine
   queue only when nobody took a task in time.
 
+## Phase 12 — Retiring and merging identities — **delivered**
+
+Request of 2026-11-13 (a real case: an identity folded into another
+that already existed, which `rename` refuses; the workaround was a
+"RETIRED" description, which changed nothing: the old name kept
+receiving work nobody claimed). Design validated by the owner the same
+day. Python and Rust together:
+
+- **`retire_agent` / `iab retire <name> [--into <successor>]`** — one
+  operation: retiring with a successor *is* the merge. The row stays,
+  marked (`retired_at`, `successor`, `retire_reason`, additive
+  migration): a deletion would let any heartbeat recreate the name.
+- **What moves, in one short transaction**: queued tasks, refusals and
+  unread notifications (re-inserted under new sequence numbers, so that
+  none falls under the successor's read cursor). History stays under
+  the old name: it tells truthfully who did what.
+- **Refusals**: while a task is claimed (the agent is still working) or
+  a wake lock is live; without a successor while tasks wait.
+- **The retired name** is refused everywhere with its successor named
+  (fail loud rather than a silent redirection that would keep the old
+  name in use), cannot register again, is skipped by broadcasts,
+  presence, state and `iab supervise` (reported once).
+  `iab presence --all` lists it; `--undo` reactivates it.
+- **Hub**: an orchestrator operation; merging into another machine's
+  instance needs an admin machine; the successor's `accepts_from`
+  applies (it receives work).
+- Fixed in passing: `rename` now carries the refusals (`declines`) and
+  wake locks, forgotten in 0.16.0.
+
 
 
 From a fresh Claude Code session, with no project configuration: push a

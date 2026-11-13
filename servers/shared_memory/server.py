@@ -93,6 +93,13 @@ def rename_agent(old: str, new: str) -> str:
 
 
 @mcp.tool()
+def retire_agent(name: str, into: str = "", reason: str = "", undo: bool = False) -> str:
+    """Retire an identity for good, merging it into an existing successor `into` (its queued tasks, unread notifications and refusals move; its history stays); a retired name is then refused everywhere with its successor named — refused while it holds a claimed task, or without `into` while tasks wait; `undo` reactivates it."""
+    _touch()
+    return bus.retire_agent(name, into, reason, undo)
+
+
+@mcp.tool()
 def push_task(
     target_agent: str, task_id: str, payload: str, priority: int = 1, max_attempts: int = 3,
     notify: bool = True,
@@ -175,10 +182,10 @@ def heartbeat(agent: str, ttl_seconds: int = 120, capabilities: str = "", model:
 
 
 @mcp.tool()
-def list_presence() -> str:
-    """List every known agent instance (harness, workspace, cwd, declared model) with its computed presence status and capability card."""
+def list_presence(include_retired: bool = False) -> str:
+    """List every known agent instance (harness, workspace, cwd, declared model) with its computed presence status and capability card; retired identities only with include_retired (status `retired`, with their successor)."""
     _touch()
-    return bus.list_presence()
+    return bus.list_presence(include_retired)
 
 
 @mcp.tool()

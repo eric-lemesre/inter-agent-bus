@@ -270,6 +270,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("old")
     p.add_argument("new")
 
+    p = sub.add_parser("retire", help="retire an identity for good, optionally merged into an "
+                                      "existing successor (queued tasks, unread notifications "
+                                      "and refusals move; history stays)")
+    p.add_argument("name")
+    p.add_argument("--into", default="", help="the existing successor")
+    p.add_argument("--reason", default="")
+    p.add_argument("--undo", action="store_true", help="reactivate a retired identity")
+
     p = sub.add_parser("push", help="queue a task for a registered agent")
     p.add_argument("agent")
     p.add_argument("task_id")
@@ -403,7 +411,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host", help="this machine's name, matched against launch.host "
                                   "(default: its paired name in hub mode, else the host name)")
 
-    sub.add_parser("presence", help="list all known agents and their presence status")
+    p = sub.add_parser("presence", help="list all known agents and their presence status")
+    p.add_argument("--all", action="store_true", help="include retired identities")
 
     p = sub.add_parser("log", help="transition history (push/claim/expire/publish/announce)")
     p.add_argument("task_id", nargs="?")
@@ -580,6 +589,7 @@ def main(argv: list[str] | None = None) -> int:
         "register": lambda: bus.register_agent(
             args.name, args.description, args.cwd, args.model),
         "rename": lambda: bus.rename_agent(args.old, args.new),
+        "retire": lambda: bus.retire_agent(args.name, args.into, args.reason, args.undo),
         "push": lambda: bus.push_task(
             args.agent, args.task_id, _content(args.payload), args.priority,
             args.max_attempts, not args.no_notify,
@@ -611,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
                                              args.alive_only, args.wake),
         "replies": lambda: bus.replies(args.broadcast_id),
         "poll": lambda: bus.poll(args.agent, args.limit),
-        "presence": lambda: bus.list_presence(),
+        "presence": lambda: bus.list_presence(args.all),
         "log": lambda: bus.get_events(args.task_id, args.agent, args.limit),
         "whoami": _whoami,
         "install": lambda: _install(args.scope, args.agent_name, args.print_only),

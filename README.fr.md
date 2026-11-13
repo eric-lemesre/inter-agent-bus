@@ -91,6 +91,22 @@ enregistrés : `announce`, `notify`, `poll`, `heartbeat` et les lectures
 à curseur refusent un nom inconnu au lieu de rendre un résultat vide et
 trompeur.
 
+Une identité qui ne sert plus est **retirée**, pas supprimée :
+`retire_agent` (CLI `iab retire <nom> [--into <successeur>]`) la fusionne
+dans un successeur existant — ses tâches en file, ses notifications non
+lues et ses refus passent au successeur en une transaction, son
+historique (journal, résultats, notifications lues, canal) reste sous
+son propre nom. Le nom retiré est ensuite refusé partout en nommant son
+successeur (`ERROR: agent 'x' is retired — merged into 'y'; address
+'y'.`), ne peut plus s'enregistrer (une ancienne session encore ouverte
+sous ce nom apprend ainsi son successeur), est ignoré des diffusions et
+d'`iab supervise`, et n'apparaît que dans `iab presence --all`. Le
+retrait est refusé tant que l'identité tient une tâche réclamée ou est
+en cours de réveil, et — sans successeur — tant que des tâches attendent
+dans sa file. `--undo` la réactive (ce qui a été déplacé reste chez le
+successeur). À travers un moyeu, c'est une opération d'orchestrateur ;
+fusionner dans l'instance d'une autre machine demande une machine admin.
+
 ### Autres clients d'agents (Kimi, DeepSeek, …)
 
 Émettre le bloc d'enregistrement avec l'identité roster du client et
@@ -116,7 +132,7 @@ se passe entièrement de MCP.
 machine : `iab`, la ligne de commande (toutes les sous-commandes du bus,
 `worker`, `wake` et `supervise` compris ; le moyeu, l'appairage, `review`
 et `install` restent en Python), et
-`iab-server`, le serveur MCP avec les mêmes 24 outils. Tous deux parlent
+`iab-server`, le serveur MCP avec les mêmes 25 outils. Tous deux parlent
 au même fichier SQLite ou au même serveur PostgreSQL (en TLS) que
 l'implémentation Python, en même temps ; `IAB_HUB` est refusé. Linux
 (x86_64) : chaque version publiée porte
@@ -149,7 +165,8 @@ source et la clé de projet — un désaccord se diagnostique en un appel.
 
 ## Outils MCP
 
-`whoami` · `register_agent` · `rename_agent` · `push_task` · `claim_task` (tête de sa
+`whoami` · `register_agent` · `rename_agent` · `retire_agent` (retrait,
+fusion dans un successeur) · `push_task` · `claim_task` (tête de sa
 file, ou une tâche précise via `task_id` ; `by` sur la file générale
 d'une machine) · `publish_result` (solde la
 tâche ; passer le jeton `attempt` du claim — clôture de bail) ·
@@ -306,6 +323,7 @@ pilote sans MCP et sans `python -c` :
 ```
 iab register <agent> [-d DESC] [--cwd DIR] [--model M]
 iab rename <old> <new>                  iab result <task_id>
+iab retire <agent> [--into SUCCESSEUR] [--reason R] [--undo]
 iab push <agent> <task_id> [payload|-]  iab state
 iab claim <agent> [--lease S] [--task-id ID] [--by AGENT]
 iab publish <agent> <task_id> [contenu|-] [--attempt N] [--force]
@@ -315,7 +333,7 @@ iab extend <task_id> [--lease S]        iab whoami
 iab heartbeat <agent> [--ttl S] [--capabilities JSON] [--model M]
 iab announce <auteur> <topic> [message|-]
 iab channel [--agent A | --since N] [--topic T] [--limit N]
-iab presence
+iab presence [--all]
 iab notify <auteur> <agent> [message|-] [--reply-to ID] [--wake]
 iab broadcast <auteur> <portée> [message|-] [--alive-only] [--wake]
 iab replies <broadcast_id>              iab poll <agent> [--limit N]
