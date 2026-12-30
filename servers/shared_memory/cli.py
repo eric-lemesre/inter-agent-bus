@@ -424,6 +424,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="print the decision and the command, launch nothing")
     p.add_argument("--host", help="this machine's name, matched against launch.host")
 
+    p = sub.add_parser("purge", help="delete old history (settled tasks, read notifications, "
+                                     "channel, journal, closed launch requests); what "
+                                     "waits is never deleted")
+    p.add_argument("--dry-run", action="store_true", help="count, delete nothing")
+    p.add_argument("--history-days", type=int, default=90, metavar="DAYS")
+    p.add_argument("--requests-days", type=int, default=30, metavar="DAYS",
+                   help="launch requests, counted from their expiry")
+
     p = sub.add_parser("supervise", help="the single watcher: wake every roster agent "
                                          "with a `launch` block when a signal waits")
     p.add_argument("--interval", type=float, default=60.0, metavar="SECONDS")
@@ -648,6 +656,7 @@ def main(argv: list[str] | None = None) -> int:
         "poll": lambda: bus.poll(args.agent, args.limit),
         "presence": lambda: bus.list_presence(args.all),
         "log": lambda: bus.get_events(args.task_id, args.agent, args.limit),
+        "purge": lambda: bus.purge(args.history_days, args.requests_days, args.dry_run),
         "whoami": _whoami,
         "install": lambda: _install(args.scope, args.agent_name, args.print_only),
     }[args.command]()

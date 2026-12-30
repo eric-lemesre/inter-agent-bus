@@ -101,6 +101,7 @@ _QUEUEING_EVENTS = ("push", "expire", "requeue", "decline")
 # What an instance may subscribe to; a launch request waits one day.
 ALERT_KINDS = ("task", "notification", "broadcast")
 DEFAULT_LAUNCH_TTL = 86400
+MAX_PURGE_DAYS = 36500
 
 
 def _now() -> str:
@@ -2223,6 +2224,84 @@ def use_launch(request_id: str, agent: str) -> str:
         if spent:
             _log_event(conn, "launch", agent=target, detail=f"used: {request_id}")
     return "OK" if spent else f"ERROR: launch request '{request_id}' holds no valid approval."
+
+
+# What a purge deletes, in this order (a later line relies on the earlier
+# ones); every `?` is the history limit. A task goes as a whole — with its
+# results, refusals and journal — once settled and untouched since then; a
+# broadcast stays while a remaining notification refers to it.
+_PURGES = (
+    ("tasks", "DELETE FROM tasks WHERE status IN ('done','dead','cancelled','declined') "
+              "AND created_at < ? "
+              "AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id=tasks.task_id AND e.at >= ?) "
+              "AND NOT EXISTS (SELECT 1 FROM results r WHERE r.task_id=tasks.task_id "
+              "AND r.updated_at >= ?)"),
+    ("results", "DELETE FROM results WHERE updated_at < ? "
+                "AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=results.task_id)"),
+    ("declines", "DELETE FROM declines WHERE at < ? "
+                 "AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=declines.task_id)"),
+    ("events", "DELETE FROM events WHERE at < ? "
+               "AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=events.task_id)"),
+    ("notifications", "DELETE FROM notifications WHERE at < ? AND EXISTS "
+                      "(SELECT 1 FROM notification_cursor c WHERE c.target=notifications.target "
+                      "AND notifications.seq <= c.last_seq)"),
+    ("channel", "DELETE FROM channel WHERE at < ? AND NOT EXISTS (SELECT 1 FROM notifications n "
+                "WHERE n.broadcast_id=channel.seq OR n.reply_to=channel.seq)"),
+)
+
+
+class _DryRun(Exception):
+    """Rolls a purge back once it has counted."""
+
+
+def _purge_launches(conn: Connection, before: str) -> int:
+    """Launch requests over since `before`, except while one of their
+    signals still waits: deleting a refusal would ask the same question
+    again, deleting a spent approval would launch again for a message
+    already handed over."""
+    tasks = {r["task_id"] for r in conn.execute(
+        "SELECT task_id FROM tasks WHERE status IN ('queued','claimed')")}
+    notices = {r["seq"] for r in conn.execute(
+        "SELECT n.seq FROM notifications n LEFT JOIN notification_cursor c "
+        "ON c.target=n.target WHERE n.seq > COALESCE(c.last_seq, 0)")}
+    over = [r["id"] for r in conn.execute(
+        "SELECT id, tasks, notices FROM launch_requests WHERE expires_at < ?",
+        (before,)).fetchall()
+        if tasks.isdisjoint(json.loads(r["tasks"]))
+        and notices.isdisjoint(json.loads(r["notices"]))]
+    for rid in over:
+        conn.execute("DELETE FROM launch_requests WHERE id=?", (rid,))
+    return len(over)
+
+
+def purge(history_days: int = 90, requests_days: int = 30, dry_run: bool = False) -> str:
+    """Delete old history: settled tasks (with results, refusals and
+    journal), read notifications, channel and journal older than
+    `history_days`; launch requests expired for `requests_days` and none of
+    whose signals waits. A queued or claimed task and an unread notification
+    are NEVER deleted, whatever their age. Returns the number of rows per
+    table; `dry_run` counts in the same transaction, then rolls it back."""
+    for name, days in (("history", history_days), ("requests", requests_days)):
+        if not 1 <= int(days) <= MAX_PURGE_DAYS:
+            return f"ERROR: {name} days must be between 1 and {MAX_PURGE_DAYS}."
+    now = datetime.now(timezone.utc)
+    history, requests = ((now - timedelta(days=int(d))).isoformat()
+                         for d in (history_days, requests_days))
+    deleted: dict[str, int] = {}
+    try:
+        with _db() as conn, _write(conn):
+            for table, sql in _PURGES:
+                deleted[table] = conn.execute(sql, (history,) * sql.count("?")).rowcount
+            deleted["launch_requests"] = _purge_launches(conn, requests)
+            if dry_run:
+                raise _DryRun
+            if any(deleted.values()):
+                _log_event(conn, "purge", detail=", ".join(
+                    f"{table} {n}" for table, n in deleted.items()))
+    except _DryRun:
+        pass
+    return json.dumps({"dry_run": bool(dry_run), "history_before": history,
+                       "requests_before": requests, "deleted": deleted})
 
 
 def record_wake(agent: str, detail: str) -> None:

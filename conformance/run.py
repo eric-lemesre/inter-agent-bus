@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,6 +46,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "servers" / "shared_memory"))
+import dialect  # noqa: E402  (to age rows: no command does)
 from testdb import PG, fresh_db  # noqa: E402  (engine under test)
 
 PYTHON_IMPL = [sys.executable, str(ROOT / "servers" / "shared_memory" / "cli.py")]
@@ -585,6 +587,41 @@ def alerts(a: Impl, b: Impl, tag: str) -> None:
               ok_line(b("unsubscribe", "bot@proj")) and a("subscriptions").json() == [])
 
 
+def purge(a: Impl, b: Impl, tag: str) -> None:
+    """Old history goes, what waits stays: one counts, the other deletes."""
+    a("register", "alpha@conf")
+    a("register", "beta@conf")
+    for task in ("done", "waits"):
+        a("push", "alpha@conf", task, "x", "--no-notify")
+    a("claim", "alpha@conf", "--task-id", "done")
+    a("publish", "alpha@conf", "done", "r")
+    a("notify", "beta@conf", "alpha@conf", "read")
+    a("poll", "alpha@conf")
+    a("announce", "beta@conf", "topic", "old")
+    a("broadcast", "beta@conf", "alpha@conf", "unread — ✓")
+    fresh = b("purge").json()["deleted"]
+    check(f"{tag} nothing recent is deleted", set(fresh.values()) == {0}, str(fresh))
+    with closing(dialect.for_target(a.db if PG else Path(a.db)).connect()) as conn, conn.dialect.write(conn):
+        for table, column in (("tasks", "created_at"), ("results", "updated_at"), ("events", "at"),
+                              ("notifications", "at"), ("channel", "at")):
+            conn.execute(f"UPDATE {table} SET {column}=?", ("2020-01-01T00:00:00+00:00",))
+    dry = [impl("purge", "--dry-run").json() for impl in (a, b)]
+    check(f"{tag} both count the same", dry[0]["deleted"] == dry[1]["deleted"]
+          and list(dry[0]) == list(dry[1]) and dry[0]["dry_run"] is True, str(dry))
+    done = b("purge").json()
+    check(f"{tag} the purge deletes what was counted", done["deleted"] == dry[0]["deleted"]
+          and {k: done["deleted"][k] for k in ("tasks", "results", "notifications", "channel")}
+          == {"tasks": 1, "results": 1, "notifications": 1, "channel": 1}, str(done))
+    waiting = a("signals", "alpha@conf").json()
+    check(f"{tag} the queued task and the unread broadcast stay",
+          waiting["tasks"] == ["waits"] and waiting["notifications"] == 1
+          and "unread — ✓" in a("poll", "alpha@conf").out, str(waiting))
+    refused = [impl("purge", "--history-days", "0") for impl in (a, b)]
+    check(f"{tag} a zero age is refused alike",
+          refused[0].rc == 1 and refused[0].out.startswith("ERROR")
+          and refused[0].out == refused[1].out, str(refused))
+
+
 def identity(a: Impl, b: Impl, tag: str) -> None:
     """Same folder, same identity and project key — accents included."""
     if shutil.which("git") is None:
@@ -609,7 +646,8 @@ def identity(a: Impl, b: Impl, tag: str) -> None:
 
 
 SCENARIOS = [lifecycle, refusals, priority, fencing, dead_letter, contention,
-             messages, wake_up, machine_queue, retire, payload, worker, worker_failures, wake, supervise, alerts, identity]
+             messages, wake_up, machine_queue, retire, payload, worker, worker_failures, wake, supervise, alerts,
+             purge, identity]
 
 
 def main() -> int:

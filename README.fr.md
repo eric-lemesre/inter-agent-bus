@@ -404,6 +404,7 @@ iab signals <agent>                     iab wake <agent> [--dry-run]
 iab subscribe <agent> [--on KINDS]      iab unsubscribe <agent>
 iab subscriptions                       iab confirm <id> --as <agent> [--deny]
 iab supervise [--interval S] [--once] [--dry-run]
+iab purge [--dry-run] [--history-days N] [--requests-days N]
 ```
 
 `iab watch` est la primitive du superviseur (unité systemd utilisateur,
@@ -416,6 +417,24 @@ interactif.
 Un payload donné comme `-` (ou omis) est lu sur stdin — ne jamais
 construire une ligne de commande shell autour d'un payload. Le code de
 sortie est non nul sur une sortie `ERROR:`.
+
+### Purger l'ancien historique
+
+Rien ne se supprime tout seul. `iab purge` supprime, en une transaction :
+
+| Données | Supprimées |
+|---|---|
+| Tâches soldées, avec résultats, refus et journal | sans mouvement depuis 90 jours (`--history-days`) |
+| Notifications lues, canal, reste du journal | après 90 jours (`--history-days`) |
+| Demandes de lancement | expirées depuis 30 jours (`--requests-days`), si aucun de leurs signaux n'attend |
+| **Tâches en file ou réclamées, notifications non lues** | **jamais**, quel que soit leur âge : l'agent décide |
+
+`--dry-run` compte exactement ce qui partirait et ne supprime rien. Une
+tâche soldée comprend celle abandonnée après trop d'essais (`dead`). Un
+`task_id` purgé redevient libre. À travers un moyeu, seule une machine
+admin peut purger. Il n'y a volontairement pas d'outil MCP : effacer
+l'historique est un geste d'opérateur, pas d'agent. Le fichier de base ne
+rétrécit pas : le moteur réutilise la place.
 
 ## Workers headless
 

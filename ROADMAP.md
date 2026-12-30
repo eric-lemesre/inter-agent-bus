@@ -510,6 +510,13 @@ decides what becomes of old tasks. Python and Rust together:
   the bus does not see whether a person confirmed: the client's `ask` rule
   enforces it.
 
+## Phase 14 — Purge of old history — **developed, unreleased**
+
+Request of 2026-12-30. `iab purge` (Python and Rust): settled tasks, read
+notifications, channel and journal after 90 days, launch requests 30 days
+after their expiry; what waits is never deleted; `--dry-run`; admin
+machine only through a hub. No timer and no MCP tool.
+
 ## Traceability
 
 | Field report | Roadmap | Corrections from the review |

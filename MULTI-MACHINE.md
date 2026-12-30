@@ -332,7 +332,8 @@ enforce three rules:
    principals of `policy.orchestrators` — the admin machines by default.
    Merging a retired instance into another machine's instance needs an
    admin machine; the successor must accept work from the caller
-   (`accepts_from`), since it receives the queued tasks.
+   (`accepts_from`), since it receives the queued tasks. `purge` always
+   needs an admin machine, whatever the policy.
 3. **`accepts_from`**: who may push work or send a message (a
    notification, every recipient of a broadcast) to whom — the main
    defence against a prompt injection travelling from one machine's

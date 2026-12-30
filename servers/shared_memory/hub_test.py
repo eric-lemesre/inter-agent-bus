@@ -847,6 +847,14 @@ with tempfile.TemporaryDirectory() as tmp:
     r = bus.retire_agent("renamed@gamma")
     check("retire is an orchestrator operation",
           r.startswith("ERROR") and "orchestrator" in r, r)
+    server.authz = authz.Authz({"orchestrators": ["machine:gamma"]})
+    r = bus.purge(dry_run=True)
+    check("purge needs an admin machine, whatever the policy",
+          r.startswith("ERROR") and "admin" in r, r)
+    server.authz = authz.Authz(None)
+    os.environ["IAB_MACHINE_DIR"] = alpha_dir
+    r = bus.purge(dry_run=True)
+    check("an admin machine purges through the hub", '"deleted"' in r, r)
     # Alerts through the hub: subscription, author and confirmation belong
     # to the machine of the instance they name.
     os.environ["IAB_MACHINE_DIR"] = str(gamma_dir)

@@ -37,7 +37,7 @@ OPERATIONS = frozenset({
     "record_wake", "wake_count",
     "subscribe", "unsubscribe", "list_subscriptions",
     "request_launch", "confirm_launch", "use_launch",
-    "get_system_state", "get_events", "db_info",
+    "get_system_state", "get_events", "db_info", "purge",
 })
 
 

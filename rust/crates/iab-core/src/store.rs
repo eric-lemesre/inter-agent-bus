@@ -1,6 +1,7 @@
 //! The bus operations, one by one the counterparts of store.py's, with the
 //! same SQL, the same transactions and the same answers.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -24,6 +25,61 @@ const QUEUEING_EVENTS: [&str; 4] = ["push", "expire", "requeue", "decline"];
 const ALERT_KINDS: [&str; 3] = ["task", "notification", "broadcast"];
 /// How long a launch request waits for its confirmation, in seconds.
 pub const DEFAULT_LAUNCH_TTL: i64 = 86400;
+
+/// What a purge deletes, in this order (a later line relies on the earlier
+/// ones); every `?` is the history limit. A task goes as a whole — with its
+/// results, refusals and journal — once settled and untouched since then; a
+/// broadcast stays while a remaining notification refers to it.
+const PURGES: [(&str, &str); 6] = [
+    (
+        "tasks",
+        "DELETE FROM tasks WHERE status IN ('done','dead','cancelled','declined') \
+         AND created_at < ? \
+         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id=tasks.task_id AND e.at >= ?) \
+         AND NOT EXISTS (SELECT 1 FROM results r WHERE r.task_id=tasks.task_id \
+         AND r.updated_at >= ?)",
+    ),
+    (
+        "results",
+        "DELETE FROM results WHERE updated_at < ? \
+         AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=results.task_id)",
+    ),
+    (
+        "declines",
+        "DELETE FROM declines WHERE at < ? \
+         AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=declines.task_id)",
+    ),
+    (
+        "events",
+        "DELETE FROM events WHERE at < ? \
+         AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=events.task_id)",
+    ),
+    (
+        "notifications",
+        "DELETE FROM notifications WHERE at < ? AND EXISTS \
+         (SELECT 1 FROM notification_cursor c WHERE c.target=notifications.target \
+         AND notifications.seq <= c.last_seq)",
+    ),
+    (
+        "channel",
+        "DELETE FROM channel WHERE at < ? AND NOT EXISTS (SELECT 1 FROM notifications n \
+         WHERE n.broadcast_id=channel.seq OR n.reply_to=channel.seq)",
+    ),
+];
+const MAX_PURGE_DAYS: i64 = 36500;
+
+/// How a purge leaves its transaction without committing it.
+enum Rollback {
+    /// The rows a dry run counted.
+    DryRun(Map<String, Json>),
+    Failed(Error),
+}
+
+impl From<iab_db::DbError> for Rollback {
+    fn from(error: iab_db::DbError) -> Self {
+        Self::Failed(error.into())
+    }
+}
 
 /// A point of the journal: (last event id, last notification seq).
 type Mark = (i64, i64);
@@ -699,6 +755,64 @@ fn messages<C: Connection>(conn: &mut C, seqs: &[i64]) -> Result<Vec<Json>, Erro
         out.extend(rows.iter().map(row_json));
     }
     Ok(out)
+}
+
+/// Delete what is older than the two limits; the rows gone per table.
+fn purge_rows<C: Connection>(
+    conn: &mut C,
+    history: &str,
+    requests: &str,
+) -> Result<Map<String, Json>, Error> {
+    let mut deleted = Map::new();
+    for (table, sql) in PURGES {
+        let params = vec![Value::from(history); sql.matches('?').count()];
+        deleted.insert(table.to_owned(), conn.execute(sql, &params)?.into());
+    }
+    deleted.insert(
+        "launch_requests".to_owned(),
+        purge_launches(conn, requests)?.into(),
+    );
+    Ok(deleted)
+}
+
+/// Launch requests over since `before`, except while one of their signals
+/// still waits: deleting a refusal would ask the same question again,
+/// deleting a spent approval would launch again for a message already
+/// handed over.
+fn purge_launches<C: Connection>(conn: &mut C, before: &str) -> Result<u64, Error> {
+    let tasks = conn
+        .query(
+            "SELECT task_id FROM tasks WHERE status IN ('queued','claimed')",
+            &[],
+        )?
+        .iter()
+        .map(|row| Ok(row.text("task_id")?.to_owned()))
+        .collect::<Result<HashSet<String>, Error>>()?;
+    let notices = conn
+        .query(
+            "SELECT n.seq FROM notifications n LEFT JOIN notification_cursor c \
+             ON c.target=n.target WHERE n.seq > COALESCE(c.last_seq, 0)",
+            &[],
+        )?
+        .iter()
+        .map(|row| Ok(row.int("seq")?))
+        .collect::<Result<HashSet<i64>, Error>>()?;
+    let mut gone = 0;
+    for row in conn.query(
+        "SELECT id, tasks, notices FROM launch_requests WHERE expires_at < ?",
+        &[before.into()],
+    )? {
+        let of: Vec<String> = serde_json::from_str(row.text("tasks")?)?;
+        let about: Vec<i64> = serde_json::from_str(row.text("notices")?)?;
+        if of.iter().any(|t| tasks.contains(t)) || about.iter().any(|n| notices.contains(n)) {
+            continue;
+        }
+        gone += conn.execute(
+            "DELETE FROM launch_requests WHERE id=?",
+            &[row.text("id")?.into()],
+        )?;
+    }
+    Ok(gone)
 }
 
 /// 16 hexadecimal digits, new at each call. An identifier, not a secret:
@@ -2788,6 +2902,46 @@ impl Bus {
             log_event(c, "launch", None, Some(&target), &format!("used: {request_id}"))?;
             Ok("OK".to_owned())
         })
+    }
+
+    /// Delete old history: settled tasks (with results, refusals and
+    /// journal), read notifications, channel and journal older than
+    /// `history_days`; launch requests expired for `requests_days` and none
+    /// of whose signals waits. A queued or claimed task and an unread
+    /// notification are never deleted, whatever their age. Returns the
+    /// number of rows per table; `dry_run` counts in the same transaction,
+    /// then rolls it back.
+    pub fn purge(&self, history_days: i64, requests_days: i64, dry_run: bool) -> Result<String, Error> {
+        for (name, days) in [("history", history_days), ("requests", requests_days)] {
+            if !(1..=MAX_PURGE_DAYS).contains(&days) {
+                return Ok(format!(
+                    "ERROR: {name} days must be between 1 and {MAX_PURGE_DAYS}."
+                ));
+            }
+        }
+        let now = clock::now();
+        let history = clock::shift(now, -history_days * 86400).map(clock::iso)?;
+        let requests = clock::shift(now, -requests_days * 86400).map(clock::iso)?;
+        let mut conn = self.connect()?;
+        let outcome = write(&mut conn, |c| {
+            let deleted = purge_rows(c, &history, &requests).map_err(Rollback::Failed)?;
+            if dry_run {
+                return Err(Rollback::DryRun(deleted));
+            }
+            if deleted.values().any(|n| n.as_u64() != Some(0)) {
+                let counts: Vec<String> = deleted.iter().map(|(table, n)| format!("{table} {n}")).collect();
+                log_event(c, "purge", None, None, &counts.join(", ")).map_err(Rollback::Failed)?;
+            }
+            Ok(deleted)
+        });
+        let deleted = match outcome {
+            Ok(deleted) | Err(Rollback::DryRun(deleted)) => deleted,
+            Err(Rollback::Failed(error)) => return Err(error),
+        };
+        Ok(pytext::dumps(&json!({
+            "dry_run": dry_run, "history_before": history, "requests_before": requests,
+            "deleted": deleted,
+        }))?)
     }
 
     /// Journal a wake-up transition (`wake` event: start, end, refused);

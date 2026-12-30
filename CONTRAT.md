@@ -134,6 +134,14 @@ suite (§ 11) on every pair of implementations.
   (`push`, `claim`, `expire`, `dead`, `publish`, `extend`, `cancel`,
   `requeue`, …).
 - At-least-once delivery: a task may run twice.
+- Purge (`iab purge`): the history limit applies to settled tasks (their
+  last event and result included), then to results, refusals and events
+  without a task, to notifications at or below their target's cursor and
+  to channel entries no notification refers to; the other limit to
+  `expires_at` of the launch requests none of whose signals waits.
+  `queued`, `claimed` and unread rows are never deleted. Ids are never
+  reused. A dry run is the same transaction, rolled back. Journal:
+  `purge`, detail `<table> <rows>, …`, when something was deleted.
 
 ## 7. Identity and project key
 

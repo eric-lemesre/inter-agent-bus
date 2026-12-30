@@ -348,7 +348,8 @@ règles applicables par le moyeu :
    machines admin. Fusionner une instance retirée dans celle d'une autre
    machine demande une machine admin ; le successeur doit accepter du
    travail de l'appelant (`accepts_from`), puisqu'il reçoit les tâches
-   en file.
+   en file. `purge` demande toujours une machine admin, quelle que soit
+   la politique.
 3. **`accepts_from`** : qui peut pousser du travail ou envoyer un
    message (notification, chaque destinataire d'une diffusion) à qui —
    la défense principale contre une injection de prompt passant des

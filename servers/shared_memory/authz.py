@@ -166,6 +166,9 @@ class Authz:
         release if the operation fails (see after) — else (ERROR line,
         None). Every rule is checked BEFORE anything is bound."""
         principals = self.principals(machine, caller)
+        if op == "purge" and machine["role"] != "admin":
+            # It deletes everybody's history: no policy opens it to others.
+            return "ERROR: 'purge' needs an admin machine.", None
         if self._orchestrator_op(op, arguments) and not _matches(principals,
                                                                  self.orchestrators):
             return (f"ERROR: '{op}' is an orchestrator operation — not allowed for "

@@ -550,6 +550,14 @@ et Rust ensemble :
   distinguées, et le bus ne voit pas si un humain a confirmé : la règle
   `ask` du client l'impose.
 
+## Phase 14 — Purge de l'ancien historique — **développée, non publiée**
+
+Demande du 2026-12-30. `iab purge` (Python et Rust) : tâches soldées,
+notifications lues, canal et journal après 90 jours, demandes de lancement
+30 jours après leur échéance ; ce qui attend n'est jamais supprimé ;
+`--dry-run` ; machine admin seulement à travers un moyeu. Ni minuteur, ni
+outil MCP.
+
 ## Traçabilité
 
 | Retour de terrain | Trame | Corrections issues de la revue |

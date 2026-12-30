@@ -140,6 +140,15 @@ passe la suite de conformité (§ 11) sur chaque paire d'implémentations.
   (`push`, `claim`, `expire`, `dead`, `publish`, `extend`, `cancel`,
   `requeue`, …).
 - Livraison au moins une fois : une tâche peut s'exécuter deux fois.
+- Purge (`iab purge`) : la limite d'historique vaut pour les tâches
+  soldées (dernier événement et résultat compris), puis pour les
+  résultats, refus et événements sans tâche, pour les notifications
+  jusqu'au curseur de leur destinataire et pour les entrées de canal
+  qu'aucune notification ne cite ; l'autre limite, pour `expires_at` des
+  demandes de lancement dont aucun signal n'attend. Une ligne `queued`,
+  `claimed` ou non lue n'est jamais supprimée. Un identifiant n'est jamais
+  réutilisé. L'essai à blanc est la même transaction, annulée. Journal :
+  `purge`, détail `<table> <lignes>, …`, si quelque chose est parti.
 
 ## 7. Identité et clé de projet
 

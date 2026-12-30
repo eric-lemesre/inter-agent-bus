@@ -290,6 +290,28 @@ enum Command {
         #[arg(long)]
         deny: bool,
     },
+    /// delete old history (settled tasks, read notifications, channel,
+    /// journal, closed launch requests); what waits is never deleted
+    Purge {
+        /// count, delete nothing
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(
+            long,
+            default_value_t = 90,
+            value_name = "DAYS",
+            allow_negative_numbers = true
+        )]
+        history_days: i64,
+        /// launch requests, counted from their expiry
+        #[arg(
+            long,
+            default_value_t = 30,
+            value_name = "DAYS",
+            allow_negative_numbers = true
+        )]
+        requests_days: i64,
+    },
     /// list all known agents and their presence status
     Presence {
         /// include retired identities
@@ -585,6 +607,11 @@ fn run(command: Command) -> Result<String, Refusal> {
             requester,
             deny,
         } => bus.confirm_launch(&request_id, &requester, !deny)?,
+        Command::Purge {
+            dry_run,
+            history_days,
+            requests_days,
+        } => bus.purge(history_days, requests_days, dry_run)?,
         Command::Presence { all } => bus.list_presence(all)?,
         Command::Log {
             task_id,

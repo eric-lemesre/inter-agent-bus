@@ -1848,6 +1848,79 @@ with tempfile.TemporaryDirectory() as tmp:
 
     del os.environ["IAB_DB"]
 
+# Purge: old history goes, whatever still waits stays.
+with tempfile.TemporaryDirectory() as tmp:
+    os.environ["IAB_DB"] = fresh_db(tmp, "purge")
+    AGED = (("tasks", "created_at"), ("results", "updated_at"), ("events", "at"),
+            ("declines", "at"), ("notifications", "at"), ("channel", "at"),
+            ("launch_requests", "expires_at"))
+
+    def rows(table):
+        with store._db() as conn:
+            return conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
+
+    def age():
+        with store._db() as conn, store._write(conn):
+            for table, column in AGED:
+                conn.execute(f"UPDATE {table} SET {column}=?", ("2020-01-01T00:00:00+00:00",))
+
+    def ids(table, column):
+        with store._db() as conn:
+            return sorted(r[column] for r in conn.execute(f"SELECT {column} FROM {table}"))
+
+    for name in ("bot@proj", "boss@lab"):
+        store.register_agent(name)
+    store.subscribe("bot@proj")
+    for task in ("p-done", "p-again", "p-held", "p-wait"):
+        store.push_task("bot@proj", task, "x", notify=False, author="boss@lab")
+    for task in ("p-done", "p-again"):
+        store.claim_task("bot@proj", 900, task)
+        store.publish_result("bot@proj", task, "r")
+    store.claim_task("bot@proj", 86400, "p-held")
+    store.notify("boss@lab", "bot@proj", "read")
+    store.poll("bot@proj")
+    store.announce("boss@lab", "topic", "old")
+    heard = json.loads(store.broadcast("boss@lab", "unread question", "bot@proj"))["broadcast_id"]
+    held = json.loads(store.request_launch("bot@proj", "boss@lab", True))["id"]
+    store.confirm_launch(held, "boss@lab", False)
+    r = json.loads(store.purge())
+    check("purge deletes nothing recent", not any(r["deleted"].values()), str(r))
+    age()
+    with store._db() as conn, store._write(conn):
+        store._log_event(conn, "publish", task_id="p-again")
+    before = [rows(t) for t, _ in AGED]
+    dry = json.loads(store.purge(dry_run=True))
+    check("a dry run counts and deletes nothing",
+          dry["dry_run"] and dry["deleted"]["tasks"] == 1 and before == [rows(t) for t, _ in AGED],
+          str(dry))
+    done = json.loads(store.purge())
+    check("the purge deletes what the dry run announced", done["deleted"] == dry["deleted"],
+          f"{dry} {done}")
+    check("queued, claimed and recently touched tasks stay",
+          ids("tasks", "task_id") == ["p-again", "p-held", "p-wait"])
+    check("a task leaves with its result; the others keep theirs",
+          ids("results", "task_id") == ["p-again"])
+    check("the journal of a waiting task stays", "p-wait" in store.get_events("p-wait"))
+    check("an unread broadcast stays, with its channel entry",
+          "unread question" in store.poll("bot@proj") and ids("channel", "seq") == [heard])
+    check("a refused launch stays while its task waits: the question is not asked again",
+          ids("launch_requests", "id") == [held]
+          and json.loads(store.request_launch("bot@proj", "boss@lab", True))["status"] == "denied")
+    store.cancel_task("p-wait")
+    store.claim_task("bot@proj", 1, "p-held")
+    store.publish_result("bot@proj", "p-held", "r", force=True)
+    age()
+    r = json.loads(store.purge())["deleted"]
+    check("once nothing waits, the request goes too",
+          r["launch_requests"] == 1 and rows("tasks") == 0 and rows("channel") == 0, str(r))
+    check("a purge is journaled", '"purge"' in store.get_events())
+    sent = store.notify("boss@lab", "bot@proj", "after the purge")
+    check("a message sent after a purge is still delivered",
+          "after the purge" in store.poll("bot@proj"), sent)
+    check("purge refuses a zero or absurd age",
+          store.purge(0).startswith("ERROR") and store.purge(90, 99999).startswith("ERROR"))
+    del os.environ["IAB_DB"]
+
 if fail:
     print("store_test: FAIL.")
     sys.exit(1)

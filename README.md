@@ -385,6 +385,7 @@ iab signals <agent>                     iab wake <agent> [--dry-run]
 iab subscribe <agent> [--on KINDS]      iab unsubscribe <agent>
 iab subscriptions                       iab confirm <id> --as <agent> [--deny]
 iab supervise [--interval S] [--once] [--dry-run]
+iab purge [--dry-run] [--history-days N] [--requests-days N]
 ```
 
 `iab watch` is the supervisor primitive (systemd user timer, cron, or a
@@ -396,6 +397,23 @@ or prints nothing at the timeout, exit 0 too. See
 A payload given as `-` (or omitted) is read from stdin — never build a
 shell command line around a payload. Exit code is non-zero on `ERROR:`
 output.
+
+### Purging old history
+
+Nothing is deleted by itself. `iab purge` deletes, in one transaction:
+
+| Data | Deleted |
+|---|---|
+| Settled tasks, with results, refusals and journal | untouched for 90 days (`--history-days`) |
+| Read notifications, channel, rest of the journal | older than 90 days (`--history-days`) |
+| Launch requests | expired for 30 days (`--requests-days`), once none of their signals waits |
+| **Queued or claimed tasks, unread notifications** | **never**, whatever their age: the agent decides |
+
+`--dry-run` counts exactly what would go and deletes nothing. A settled
+task includes a dead-lettered one (`dead`). A purged `task_id` becomes
+free again. Through a hub, only an admin machine may purge. There is no
+MCP tool, on purpose: deleting history is the operator's gesture, not an
+agent's. The database file does not shrink: the engine reuses the room.
 
 ## Headless workers
 
