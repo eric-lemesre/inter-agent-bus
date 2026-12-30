@@ -109,6 +109,23 @@ CREATE TABLE IF NOT EXISTS declines (
     reason  TEXT NOT NULL,
     PRIMARY KEY (task_id, agent)
 );
+CREATE TABLE IF NOT EXISTS subscriptions (
+    agent   TEXT PRIMARY KEY,
+    kinds   TEXT NOT NULL,
+    at      TEXT NOT NULL,
+    machine TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS launch_requests (
+    id         TEXT PRIMARY KEY,
+    agent      TEXT NOT NULL,
+    requester  TEXT NOT NULL,
+    tasks      TEXT NOT NULL,
+    notices    TEXT NOT NULL,
+    status     TEXT NOT NULL,
+    at         TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS launch_requests_pair ON launch_requests(agent, requester);
 """
 
 

@@ -276,6 +276,22 @@ sa machine et refusée (une ligne `ERROR` à chaque tour) sur les autres. Une se
 une attente `new` garde sa marque d'un long-poll au suivant, si bien que
 rien de ce qui arrive entre deux n'est perdu.
 
+### Agents inscrits aux alertes
+
+L'inscription retient la machine d'où elle est faite : seul l'`iab
+supervise` de cette machine alerte ou lance l'agent, avec **ses** règles
+(`launch_rules` de son roster — elles ne passent jamais par le moyeu). Le
+moyeu garantit que l'auteur d'une tâche, la demande de lancement et la
+confirmation viennent chacun de la machine de l'instance nommée : une
+machine ne peut ni signer une tâche au nom de l'agent d'une autre, ni
+confirmer à sa place. Deux sessions d'une **même** machine, elles, ne sont
+pas distinguées : elles partagent son certificat. Une instance nommée dans
+une règle devrait être rattachée par un admin (`iab bind`), sinon son nom
+appartient à la première machine qui s'en sert.
+
+**Mettre à jour le moyeu d'abord** : un client récent joint l'auteur à
+chaque `push_task`, ce qu'un moyeu plus ancien refuse.
+
 ### File générale d'une machine
 
 `<machine>@general` (par exemple `odin@general`) est la file générale

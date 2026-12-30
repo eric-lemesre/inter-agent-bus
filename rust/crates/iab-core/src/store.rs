@@ -20,6 +20,10 @@ const DEFAULT_PRESENCE_TTL: i64 = 120;
 const MESSAGE_LIMIT: usize = 16 * 1024;
 /// The transitions that (re)put a task in a queue — what `new` waits watch.
 const QUEUEING_EVENTS: [&str; 4] = ["push", "expire", "requeue", "decline"];
+/// What an instance may subscribe to.
+const ALERT_KINDS: [&str; 3] = ["task", "notification", "broadcast"];
+/// How long a launch request waits for its confirmation, in seconds.
+pub const DEFAULT_LAUNCH_TTL: i64 = 86400;
 
 /// A point of the journal: (last event id, last notification seq).
 type Mark = (i64, i64);
@@ -99,7 +103,7 @@ fn has(columns: &[String], name: &str) -> bool {
 
 fn needs_migration<C: Connection>(conn: &mut C) -> Result<bool, Error> {
     let wanted: [(&str, &[&str]); 5] = [
-        ("tasks", &["max_attempts"]),
+        ("tasks", &["max_attempts", "author"]),
         (
             "agents",
             &[
@@ -134,8 +138,12 @@ fn add_column<C: Connection>(conn: &mut C, table: &str, declaration: &str) -> Re
 
 /// `_migrate` of store.py: additive only, in the same order.
 fn migrate<C: Connection>(conn: &mut C) -> Result<(), Error> {
-    if !has(&conn.columns("tasks")?, "max_attempts") {
+    let columns = conn.columns("tasks")?;
+    if !has(&columns, "max_attempts") {
         add_column(conn, "tasks", "max_attempts INTEGER NOT NULL DEFAULT 3")?;
+    }
+    if !has(&columns, "author") {
+        add_column(conn, "tasks", "author TEXT NOT NULL DEFAULT ''")?;
     }
     let columns = conn.columns("agents")?;
     for column in [
@@ -577,6 +585,122 @@ fn expand_scope<C: Connection>(conn: &mut C, scope: &str) -> Result<Answer<Vec<S
     Ok(found(names, "ERROR: empty scope.".to_owned()))
 }
 
+/// `any` or a comma-separated subset of [`ALERT_KINDS`], in their order.
+fn subscribed_kinds(text: &str) -> Option<Vec<&'static str>> {
+    let folded = text.to_lowercase();
+    let wanted: Vec<&str> = folded.split(',').map(strip).filter(|k| !k.is_empty()).collect();
+    if wanted.is_empty() || wanted.contains(&"any") {
+        return Some(ALERT_KINDS.to_vec());
+    }
+    wanted
+        .iter()
+        .all(|k| ALERT_KINDS.contains(k))
+        .then(|| ALERT_KINDS.into_iter().filter(|k| wanted.contains(k)).collect())
+}
+
+/// What one author sent that waits for an agent: task ids, and the numbers
+/// of the messages flagged `wake`.
+#[derive(Debug)]
+struct Waiting {
+    tasks: Vec<String>,
+    notices: Vec<i64>,
+}
+
+impl Waiting {
+    /// Read from the signals of `target`, limited to the subscribed kinds.
+    fn sent_by<C: Connection>(conn: &mut C, target: &str, author: &str, kinds: &str) -> Result<Self, Error> {
+        let watchers = [target.to_owned()];
+        let snapshot = pending(conn, target, &watchers, None)?;
+        let sent = snapshot.get("senders").and_then(|s| s.get(author));
+        let list = |kind: &str, field: &str| {
+            kinds
+                .split(',')
+                .any(|k| k == kind)
+                .then(|| sent.and_then(|s| s.get(field)).and_then(Json::as_array))
+                .flatten()
+                .cloned()
+                .unwrap_or_default()
+        };
+        let mut notices = list("notification", "notifications");
+        notices.extend(list("broadcast", "broadcasts"));
+        Ok(Self {
+            tasks: serde_json::from_value(Json::Array(list("task", "tasks")))?,
+            notices: serde_json::from_value(Json::Array(notices))?,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tasks.is_empty() && self.notices.is_empty()
+    }
+
+    fn covers(&self, other: &Self) -> bool {
+        other.tasks.iter().all(|t| self.tasks.contains(t))
+            && other.notices.iter().all(|n| self.notices.contains(n))
+    }
+
+    fn shared_with(&self, other: &Self) -> Self {
+        Self {
+            tasks: self
+                .tasks
+                .iter()
+                .filter(|t| other.tasks.contains(t))
+                .cloned()
+                .collect(),
+            notices: self
+                .notices
+                .iter()
+                .filter(|n| other.notices.contains(n))
+                .copied()
+                .collect(),
+        }
+    }
+}
+
+/// Close the open requests to launch `agent` (those of one requester).
+fn void_launches<C: Connection>(conn: &mut C, agent: &str, requester: Option<&str>) -> Result<(), Error> {
+    let mut sql = "UPDATE launch_requests SET status='void' WHERE agent=? \
+                   AND status IN ('pending','approved')"
+        .to_owned();
+    let mut params: Vec<Value> = vec![agent.into()];
+    if let Some(requester) = requester {
+        sql.push_str(" AND requester=?");
+        params.push(requester.into());
+    }
+    conn.execute(&sql, &params)?;
+    Ok(())
+}
+
+/// The launch requests waiting for this instance's decision.
+fn open_launches<C: Connection>(conn: &mut C, requester: &str) -> Result<Vec<Json>, Error> {
+    conn.query(
+        "SELECT id, agent, tasks, expires_at FROM launch_requests WHERE requester=? \
+         AND status='pending' AND expires_at > ? ORDER BY at, id",
+        &[requester.into(), clock::now_iso().into()],
+    )?
+    .iter()
+    .map(|row| {
+        let tasks: Vec<String> = serde_json::from_str(row.text("tasks")?)?;
+        Ok(json!({
+            "id": row.text("id")?, "agent": row.text("agent")?, "tasks": tasks,
+            "expires_at": row.text("expires_at")?,
+        }))
+    })
+    .collect()
+}
+
+/// 16 hexadecimal digits, new at each call. An identifier, not a secret:
+/// what authorizes is who the requester is.
+fn fresh_id(seed: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    Sha256::digest(format!("{seed}{nanos}{}", std::process::id()).as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Signals waiting for an instance, without moving any cursor. Tasks
 /// declined by one of `watchers` are left out; with a `mark`, only what was
 /// (re)queued or sent after it counts.
@@ -587,7 +711,8 @@ fn pending<C: Connection>(
     mark: Option<Mark>,
 ) -> Result<Map<String, Json>, Error> {
     requeue_expired(conn)?;
-    let mut sql = "SELECT task_id, created_at FROM tasks WHERE agent=? AND status='queued'".to_owned();
+    let mut sql =
+        "SELECT task_id, created_at, author FROM tasks WHERE agent=? AND status='queued'".to_owned();
     let mut params: Vec<Value> = vec![target.into()];
     if !watchers.is_empty() {
         sql.push_str(" AND task_id NOT IN (SELECT task_id FROM declines WHERE agent IN (");
@@ -622,17 +747,38 @@ fn pending<C: Connection>(
         last_seq = last_seq.max(seq);
     }
     let rows = conn.query(
-        "SELECT seq, broadcast_id, wake FROM notifications WHERE target=? AND seq > ?",
+        "SELECT seq, broadcast_id, wake, author FROM notifications \
+         WHERE target=? AND seq > ? ORDER BY seq",
         &[target.into(), last_seq.into()],
     )?;
     let mut wake_direct = 0;
     let mut wake_broadcasts = std::collections::BTreeSet::new();
     let mut broadcasts = std::collections::BTreeSet::new();
+    let mut senders = Map::new();
+    let mut sent = |author: &str, kind: &str, what: Json| {
+        let entry = senders
+            .entry(author)
+            .or_insert_with(|| json!({"tasks": [], "notifications": [], "broadcasts": []}));
+        if let Some(list) = entry.get_mut(kind).and_then(Json::as_array_mut) {
+            list.push(what);
+        }
+    };
+    for row in &tasks {
+        sent(row.text("author")?, "tasks", json!(row.text("task_id")?));
+    }
     for row in &rows {
         let wake = row.opt_int("wake")?.unwrap_or(0) != 0;
         let broadcast = row.opt_int("broadcast_id")?;
         if wake && broadcast.is_none() {
             wake_direct += 1;
+        }
+        if wake {
+            let kind = if broadcast.is_some() {
+                "broadcasts"
+            } else {
+                "notifications"
+            };
+            sent(row.text("author")?, kind, json!(row.int("seq")?));
         }
         if let Some(id) = broadcast.filter(|id| *id != 0) {
             broadcasts.insert(id);
@@ -649,6 +795,8 @@ fn pending<C: Connection>(
     map.insert("wake_notifications".into(), json!(wake_direct));
     map.insert("wake_broadcasts".into(), json!(wake_broadcasts));
     map.insert("broadcasts".into(), json!(broadcasts));
+    map.insert("senders".into(), Json::Object(senders));
+    map.insert("launch_requests".into(), json!(open_launches(conn, target)?));
     Ok(map)
 }
 
@@ -892,6 +1040,10 @@ impl Bus {
                 ("declines", "agent"),
                 ("wake_locks", "agent"),
                 ("agents", "successor"),
+                ("tasks", "author"),
+                ("subscriptions", "agent"),
+                ("launch_requests", "agent"),
+                ("launch_requests", "requester"),
             ] {
                 c.execute(
                     &format!("UPDATE {table} SET {column}=? WHERE {column}=?"),
@@ -1063,6 +1215,8 @@ impl Bus {
                 )?;
             }
             c.execute("DELETE FROM presence WHERE agent=?", &[name.as_str().into()])?;
+            c.execute("DELETE FROM subscriptions WHERE agent=?", &[name.as_str().into()])?;
+            void_launches(c, &name, None)?;
             c.execute(
                 "UPDATE agents SET retired_at=?, successor=?, retire_reason=? WHERE name=?",
                 &[
@@ -1098,6 +1252,12 @@ impl Bus {
 
     /// Queue a task and, unless `notify` is false, drop a "task queued"
     /// notification in the target's mailbox in the same transaction.
+    /// `author` (empty: unknown), a registered instance, is whom a
+    /// supervisor asks before launching an asleep target.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the operation of the contract, argument by argument"
+    )]
     pub fn push_task(
         &self,
         target_agent: &str,
@@ -1106,6 +1266,7 @@ impl Bus {
         priority: i64,
         max_attempts: i64,
         notify: bool,
+        author: &str,
     ) -> Result<String, Error> {
         let mut conn = self.connect()?;
         write(&mut conn, |c| -> Result<String, Error> {
@@ -1113,12 +1274,20 @@ impl Bus {
                 Ok(target) => target,
                 Err(error) => return Ok(error),
             };
+            let author = if strip(author).is_empty() {
+                String::new()
+            } else {
+                match resolve_target(c, author)? {
+                    Ok(author) => author,
+                    Err(error) => return Ok(as_author(&error)),
+                }
+            };
             if exists(c, "SELECT 1 FROM tasks WHERE task_id=?", &[task_id.into()])? {
                 return Ok(format!("ERROR: task_id '{task_id}' already exists."));
             }
             c.execute(
-                "INSERT INTO tasks(task_id, agent, payload, priority, created_at, max_attempts) \
-                 VALUES(?,?,?,?,?,?)",
+                "INSERT INTO tasks(task_id, agent, payload, priority, created_at, max_attempts, \
+                 author) VALUES(?,?,?,?,?,?,?)",
                 &[
                     task_id.into(),
                     target.as_str().into(),
@@ -1126,6 +1295,7 @@ impl Bus {
                     priority.into(),
                     clock::now_iso().into(),
                     max_attempts.into(),
+                    author.into(),
                 ],
             )?;
             log_event(
@@ -2261,15 +2431,7 @@ impl Bus {
         if target.is_empty() {
             return Ok("ERROR: empty agent.".to_owned());
         }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        let seed = format!("{target}{nanos}{}", std::process::id());
-        let token: String = Sha256::digest(seed.as_bytes())
-            .iter()
-            .take(8)
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let token = fresh_id(&target);
         let until = clock::after(lease_seconds)?;
         let mut conn = self.connect()?;
         write(&mut conn, |c| -> Result<String, Error> {
@@ -2312,6 +2474,281 @@ impl Bus {
             "OK".to_owned()
         } else {
             "ERROR: wake lock not held with this token.".to_owned()
+        })
+    }
+
+    /// Ask to be alerted: the supervisor of the instance's machine hands it
+    /// every signal of these `kinds` (`any`, or a list among task,
+    /// notification, broadcast). Lasts until [`Bus::unsubscribe`].
+    pub fn subscribe(&self, agent: &str, kinds: &str) -> Result<String, Error> {
+        let Some(wanted) = subscribed_kinds(kinds) else {
+            return Ok(format!(
+                "ERROR: kinds must be any or a list among {} (got '{kinds}').",
+                ALERT_KINDS.join(", ")
+            ));
+        };
+        let text = wanted.join(",");
+        let mut conn = self.connect()?;
+        write(&mut conn, |c| -> Result<String, Error> {
+            let target = match resolve_target(c, agent)? {
+                Ok(target) => target,
+                Err(error) => return Ok(error),
+            };
+            if is_machine_queue(&target) {
+                return Ok(format!(
+                    "ERROR: '{target}' is a machine queue — an agent subscribes, not a queue."
+                ));
+            }
+            // Sessions subscribe at every start: an unchanged one writes nothing.
+            if !exists(
+                c,
+                "SELECT 1 FROM subscriptions WHERE agent=? AND kinds=? AND machine=''",
+                &[target.as_str().into(), text.as_str().into()],
+            )? {
+                c.execute(
+                    "INSERT INTO subscriptions(agent, kinds, at, machine) VALUES(?,?,?,?) \
+                     ON CONFLICT(agent) DO UPDATE SET kinds=excluded.kinds, at=excluded.at, \
+                     machine=excluded.machine",
+                    &[
+                        target.as_str().into(),
+                        text.as_str().into(),
+                        clock::now_iso().into(),
+                        "".into(),
+                    ],
+                )?;
+                log_event(c, "subscribe", None, Some(&target), &text)?;
+            }
+            Ok(format!("OK: agent '{target}' subscribed to alerts ({text})."))
+        })
+    }
+
+    /// Stop the alerts of an instance; its open launch requests are void.
+    pub fn unsubscribe(&self, agent: &str) -> Result<String, Error> {
+        let mut conn = self.connect()?;
+        write(&mut conn, |c| -> Result<String, Error> {
+            let target = match resolve_target(c, agent)? {
+                Ok(target) => target,
+                Err(error) => return Ok(error),
+            };
+            let gone = c.execute(
+                "DELETE FROM subscriptions WHERE agent=?",
+                &[target.as_str().into()],
+            )?;
+            if gone == 0 {
+                return Ok(format!("ERROR: agent '{target}' is not subscribed."));
+            }
+            void_launches(c, &target, None)?;
+            log_event(c, "unsubscribe", None, Some(&target), "")?;
+            Ok(format!("OK: agent '{target}' unsubscribed."))
+        })
+    }
+
+    /// Every subscribed instance: its kinds, the directory it registered
+    /// and the machine it subscribed from (empty in local mode).
+    pub fn list_subscriptions(&self) -> Result<String, Error> {
+        let mut conn = self.connect()?;
+        let rows = conn.query(
+            "SELECT s.agent, s.kinds, s.at, s.machine, a.cwd FROM subscriptions s \
+             JOIN agents a ON a.name = s.agent WHERE a.retired_at = '' ORDER BY s.agent",
+            &[],
+        )?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let kinds: Vec<&str> = row.text("kinds")?.split(',').collect();
+            out.push(json!({
+                "agent": row.text("agent")?, "kinds": kinds, "at": row.text("at")?,
+                "machine": row.text("machine")?, "cwd": row.text("cwd")?,
+            }));
+        }
+        Ok(pytext::dumps(&out)?)
+    }
+
+    /// Asked by the supervisor of a subscribed agent without an open
+    /// session: may `requester`, the author of signals waiting for it, have
+    /// it launched? `allowed` is the verdict of the local rules: allowed, the
+    /// requester is asked to confirm; otherwise it is told once that it may
+    /// not. The same signals never ask twice.
+    pub fn request_launch(
+        &self,
+        agent: &str,
+        requester: &str,
+        allowed: bool,
+        ttl_seconds: i64,
+    ) -> Result<String, Error> {
+        let mut conn = self.connect()?;
+        write(&mut conn, |c| -> Result<String, Error> {
+            let target = match resolve_target(c, agent)? {
+                Ok(target) => target,
+                Err(error) => return Ok(error),
+            };
+            let asker = match resolve_target(c, requester)? {
+                Ok(asker) => asker,
+                Err(error) => return Ok(error),
+            };
+            if asker == target {
+                return Ok("ERROR: an agent does not request its own launch.".to_owned());
+            }
+            let rows = c.query(
+                "SELECT kinds FROM subscriptions WHERE agent=?",
+                &[target.as_str().into()],
+            )?;
+            let Some(row) = rows.first() else {
+                return Ok(format!("ERROR: agent '{target}' is not subscribed."));
+            };
+            let now_waiting = Waiting::sent_by(c, &target, &asker, row.text("kinds")?)?;
+            if now_waiting.is_empty() {
+                return Ok(format!("ERROR: no signal of '{asker}' waits for '{target}'."));
+            }
+            let now = clock::now_iso();
+            let answer = |id: &str, status: &str, of: &Waiting, until: &str| -> Result<String, Error> {
+                let still = of.shared_with(&now_waiting);
+                Ok(pytext::dumps(&json!({
+                    "id": id, "status": status, "agent": target, "requester": asker,
+                    "tasks": still.tasks, "notices": still.notices, "expires_at": until,
+                }))?)
+            };
+            for old in c.query(
+                "SELECT id, status, tasks, notices, expires_at FROM launch_requests \
+                 WHERE agent=? AND requester=? AND status NOT IN ('used','void') \
+                 ORDER BY at DESC, id",
+                &[target.as_str().into(), asker.as_str().into()],
+            )? {
+                let of = Waiting {
+                    tasks: serde_json::from_str(old.text("tasks")?)?,
+                    notices: serde_json::from_str(old.text("notices")?)?,
+                };
+                let until = old.text("expires_at")?;
+                let status = match old.text("status")? {
+                    "pending" | "approved" if until <= now.as_str() => "expired",
+                    status => status,
+                };
+                let settled = match status {
+                    "refused" => !allowed && of.covers(&now_waiting),
+                    // An approval holds for its signals, whatever came since.
+                    "approved" => allowed && !of.shared_with(&now_waiting).is_empty(),
+                    _ => allowed && of.covers(&now_waiting),
+                };
+                if settled {
+                    return answer(old.text("id")?, status, &of, until);
+                }
+            }
+            void_launches(c, &target, Some(&asker))?;
+            let id = fresh_id(&target);
+            let status = if allowed { "pending" } else { "refused" };
+            let until = clock::after(ttl_seconds.max(1))?;
+            c.execute(
+                "INSERT INTO launch_requests(id, agent, requester, tasks, notices, status, at, \
+                 expires_at) VALUES(?,?,?,?,?,?,?,?)",
+                &[
+                    id.as_str().into(),
+                    target.as_str().into(),
+                    asker.as_str().into(),
+                    pytext::dumps(&now_waiting.tasks)?.into(),
+                    pytext::dumps(&now_waiting.notices)?.into(),
+                    status.into(),
+                    now.as_str().into(),
+                    until.as_str().into(),
+                ],
+            )?;
+            let what = if now_waiting.tasks.is_empty() {
+                "a message asking for a wake".to_owned()
+            } else {
+                format!("tasks: {}", now_waiting.tasks.join(", "))
+            };
+            let message = if allowed {
+                format!(
+                    "launch request {id}: '{target}' has no open session ({what}). Launching it \
+                     needs your user's agreement: ask, then confirm_launch (iab confirm {id} --as \
+                     {asker}, or --deny). Expires {until}."
+                )
+            } else {
+                format!(
+                    "'{target}' has no open session ({what}) and the rules of its machine do not \
+                     let you launch it: the signal waits until a session opens there."
+                )
+            };
+            c.execute(
+                "INSERT INTO notifications(target, author, at, message) VALUES(?,?,?,?)",
+                &[
+                    asker.as_str().into(),
+                    SYSTEM_AUTHOR.into(),
+                    now.as_str().into(),
+                    message.into(),
+                ],
+            )?;
+            log_event(
+                c,
+                "launch",
+                None,
+                Some(&target),
+                &format!("{status}: {id} for {asker} ({what})"),
+            )?;
+            answer(&id, status, &now_waiting, &until)
+        })
+    }
+
+    /// The requester's decision on a pending launch request, once and
+    /// before it expires; nobody else decides it.
+    pub fn confirm_launch(&self, request_id: &str, requester: &str, approve: bool) -> Result<String, Error> {
+        let id = fold(request_id);
+        let mut conn = self.connect()?;
+        write(&mut conn, |c| -> Result<String, Error> {
+            let asker = match resolve_target(c, requester)? {
+                Ok(asker) => asker,
+                Err(error) => return Ok(error),
+            };
+            let rows = c.query(
+                "SELECT agent, status, expires_at FROM launch_requests WHERE id=? AND requester=?",
+                &[id.as_str().into(), asker.as_str().into()],
+            )?;
+            let Some(row) = rows.first() else {
+                // Same answer for another's request: an id tells nothing.
+                return Ok(format!("ERROR: no launch request '{id}' addressed to '{asker}'."));
+            };
+            let status = row.text("status")?;
+            if status != "pending" {
+                return Ok(format!("ERROR: launch request '{id}' is already {status}."));
+            }
+            if row.text("expires_at")? <= clock::now_iso().as_str() {
+                return Ok(format!(
+                    "ERROR: launch request '{id}' expired — send the task or the message again."
+                ));
+            }
+            let status = if approve { "approved" } else { "denied" };
+            c.execute(
+                "UPDATE launch_requests SET status=? WHERE id=?",
+                &[status.into(), id.as_str().into()],
+            )?;
+            let agent = row.text("agent")?;
+            log_event(
+                c,
+                "launch",
+                None,
+                Some(agent),
+                &format!("{status}: {id} by {asker}"),
+            )?;
+            Ok(format!("OK: launch of '{agent}' {status}."))
+        })
+    }
+
+    /// Spend an approval, right before launching: it serves once, for the
+    /// agent it names, before it expires.
+    pub fn use_launch(&self, request_id: &str, agent: &str) -> Result<String, Error> {
+        let target = fold(agent);
+        let mut conn = self.connect()?;
+        write(&mut conn, |c| -> Result<String, Error> {
+            let spent = c.execute(
+                "UPDATE launch_requests SET status='used' WHERE id=? AND agent=? \
+                 AND status='approved' AND expires_at > ?",
+                &[request_id.into(), target.as_str().into(), clock::now_iso().into()],
+            )?;
+            if spent == 0 {
+                return Ok(format!(
+                    "ERROR: launch request '{request_id}' holds no valid approval."
+                ));
+            }
+            log_event(c, "launch", None, Some(&target), &format!("used: {request_id}"))?;
+            Ok("OK".to_owned())
         })
     }
 

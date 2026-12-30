@@ -503,6 +503,74 @@ def supervise(a: Impl, b: Impl, tag: str) -> None:
         check(f"{tag} the launch is journaled", len(starts) == 1, str(starts))
 
 
+def alerts(a: Impl, b: Impl, tag: str) -> None:
+    """Subscribed instance: the open session is alerted; without one, the
+    local rules, then the author's confirmation, decide — each step by the
+    other implementation."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(os.path.realpath(tmp))
+        place, told, prompt, state = tmp / "proj", tmp / "told", tmp / "prompt", tmp / "session"
+        (place / ".git").mkdir(parents=True)
+        told_by = ("import sys, pathlib; code = int(pathlib.Path(sys.argv[2]).read_text()); "
+                   "text = sys.stdin.buffer.read(); "
+                   "code or pathlib.Path(sys.argv[1]).write_bytes(text); sys.exit(code)")
+        entry = {"name": "bot", "launch": {
+            "command": _writer(prompt), "prompt": "{agent} {task_ids} {requester} {signals}",
+            "alert": {"command": [sys.executable, "-c", told_by, str(told), str(state), "{agent}"]}}}
+
+        def supervised(impl: Impl, rules: list[dict]) -> Run:
+            roster = tmp / "rules.json"
+            roster.write_text(json.dumps({"agents": [entry], "launch_rules": rules}), encoding="utf-8")
+            return impl("supervise", "--once", env={"IAB_ROSTER": str(roster)})
+
+        rules = [{"from": ["boss@lab"], "in": [str(place)]}]
+        a("register", "bot@proj", "--cwd", str(place))
+        for name in ("boss@lab", "rogue@lab"):
+            a("register", name)
+        check(f"{tag} an agent subscribes", ok_line(a("subscribe", "bot@proj")))
+        check(f"{tag} the same subscriptions from both",
+              a("subscriptions").json() == b("subscriptions").json() != [])
+        bad = [impl("subscribe", "bot@proj", "--on", "mail") for impl in (a, b)]
+        check(f"{tag} an unknown kind is refused identically",
+              all(refused(r) for r in bad) and bad[0].out == bad[1].out, str([r.out for r in bad]))
+        a("push", "bot@proj", "t1", "x", "--from", "boss@lab")
+        b("push", "bot@proj", "t2", "x", "--from", "rogue@lab")
+        seen = [impl("signals", "bot@proj").json() for impl in (a, b)]
+        check(f"{tag} the signals name their authors, identically",
+              seen[0] == seen[1] and seen[0]["senders"]["boss@lab"]["tasks"] == ["t1"], str(seen))
+        state.write_text("0")
+        ran = b("supervise", "--once", env=_roster(tmp, [entry]))
+        check(f"{tag} an open session is alerted, nothing is launched",
+              "bot@proj: ALERTED" in ran.err and '"t1"' in told.read_text(encoding="utf-8")
+              and not prompt.exists(), ran.err)
+        state.write_text("3")
+        ran = supervised(a, rules)
+        check(f"{tag} no session: the allowed author is asked, the other refused",
+              "boss@lab pending" in ran.err and "rogue@lab refused" in ran.err
+              and not prompt.exists(), ran.err)
+        ran = supervised(b, rules)
+        asked = b("signals", "boss@lab").json()
+        check(f"{tag} the other supervisor does not ask again",
+              asked["notifications"] == 1 and len(asked["launch_requests"]) == 1
+              and "boss@lab pending" in ran.err, str(asked) + ran.err)
+        rid = asked["launch_requests"][0]["id"]
+        check(f"{tag} nobody else confirms", refused(b("confirm", rid, "--as", "rogue@lab")))
+        check(f"{tag} the author confirms", ok_line(b("confirm", rid, "--as", "boss@lab")))
+        stopped = supervised(b, [{"from": ["*@lab"], "in": [str(place)]}])
+        check(f"{tag} a rule holding a pattern stops the pass",
+              stopped.rc == 1 and "launch_rules[1]" in stopped.err and not prompt.exists(), stopped.err)
+        ran = supervised(a, rules)
+        check(f"{tag} the confirmed launch runs, for the confirmed task only",
+              "bot@proj: OK: worker finished" in ran.err and prompt.read_text(encoding="utf-8")
+              == 'bot@proj t1 boss@lab {"tasks": ["t1"], "notices": []}', ran.err)
+        prompt.unlink()
+        ran = supervised(b, rules)
+        check(f"{tag} the approval served once", "boss@lab pending" in ran.err and not prompt.exists(),
+              ran.err)
+        check(f"{tag} an agent unsubscribes",
+              ok_line(b("unsubscribe", "bot@proj")) and a("subscriptions").json() == [])
+
+
 def identity(a: Impl, b: Impl, tag: str) -> None:
     """Same folder, same identity and project key — accents included."""
     if shutil.which("git") is None:
@@ -527,7 +595,7 @@ def identity(a: Impl, b: Impl, tag: str) -> None:
 
 
 SCENARIOS = [lifecycle, refusals, priority, fencing, dead_letter, contention,
-             messages, wake_up, machine_queue, retire, payload, worker, worker_failures, wake, supervise, identity]
+             messages, wake_up, machine_queue, retire, payload, worker, worker_failures, wake, supervise, alerts, identity]
 
 
 def main() -> int:

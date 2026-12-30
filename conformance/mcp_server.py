@@ -153,6 +153,13 @@ SCRIPT: list[tuple[str, dict]] = [
     ("replies", {"broadcast_id": 1}),
     ("poll", {"agent": AGENT, "limit": 10}),
     ("pending_signals", {"agent": "worker@conformance"}),
+    ("subscribe", {"kinds": "task, broadcast"}),
+    ("subscribe", {"agent": "worker@conformance"}),
+    ("subscribe", {"kinds": "mail"}),
+    ("unsubscribe", {"agent": "worker@conformance"}),
+    ("unsubscribe", {"agent": "worker@conformance"}),
+    ("confirm_launch", {"request_id": "0123456789abcdef"}),
+    ("confirm_launch", {}),
     ("get_events", {"task_id": "t1"}),
     ("get_events", {"agent": "worker@conformance", "limit": 3}),
     ("get_system_state", {}),
@@ -186,7 +193,8 @@ async def instructions(reference: list[str], argv: list[str], db: str, ref_db: s
     """The wake-up instructions of the initialization, word for word, for
     the default settings, a machine queue with an interval, and none."""
     for label, extra in (("default", {}),
-                         ("machine queue", {"IAB_MACHINE": "Odin", "IAB_WATCH_INTERVAL": "90"}),
+                         ("machine queue", {"IAB_WATCH_AUTO": "1", "IAB_MACHINE": "Odin",
+                                            "IAB_WATCH_INTERVAL": "90"}),
                          ("disabled", {"IAB_WATCH_AUTO": "0"})):
         async with Server("reference", reference, ref_db, cwd, extra) as ref, \
                 Server("judged", argv, db, cwd, extra) as server:

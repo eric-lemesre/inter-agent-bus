@@ -178,8 +178,9 @@ par tâche et/ou agent) · `heartbeat` · `list_presence` · `announce` ·
 `reply_to` répond à une diffusion) · `broadcast` / `replies` (une
 question ou un signal à plusieurs, ci-dessous) · `wait_task` (attente
 bloquante jusqu'à l'arrivée d'une tâche dans sa file) · `wait_signal` /
-`pending_signals` (tâches et notifications, une file ou plusieurs, voir
-*Réveil*).
+`pending_signals` (tâches et notifications, une file ou plusieurs) ·
+`subscribe` / `unsubscribe` (être alerté) · `confirm_launch` (accepter ou
+refuser le lancement d'un agent sans session), voir *Réveil*.
 
 ### Diffusion : une question, plusieurs boîtes
 
@@ -202,9 +203,66 @@ file nommée — le même payload dans N files, c'est N exécutions.
 ### Réveil : sessions ouvertes et agents endormis
 
 Le bus reste passif — rien en lui ne produit un événement de réveil.
-Deux voies comblent l'écart, toutes deux clientes du bus :
+Trois voies comblent l'écart, toutes clientes du bus :
 
-- **Une session interactive ouverte** se réveille elle-même :
+- **Un agent inscrit est alerté** — la voie par défaut. Il s'inscrit une
+  fois (`iab subscribe <agent>`, outil MCP `subscribe`) et ne surveille
+  plus rien : l'`iab supervise` de sa machine, seul veilleur, vient le
+  chercher. L'inscription tient jusqu'à `iab unsubscribe` ; `iab
+  subscriptions` les liste. Avant tout lancement, trois barrières :
+
+  1. **Session ouverte : une alerte, aucun lancement.**
+     `launch.alert.command` s'exécute dans le dossier de l'agent, le texte
+     de l'alerte sur stdin, et sort en 0 (remis), 3 (aucune session
+     ouverte) ou autre (échec : rien n'est lancé). Un même signal n'est
+     annoncé qu'une fois, puis rappelé après `repeat_seconds` (3600).
+  2. **Aucune session : la règle locale.** `launch_rules` dit **qui**
+     (`from`, des noms exacts, sans motif) peut faire lancer un agent
+     **dans quels dossiers** (`in`, chemins réels, liens symboliques
+     résolus). Pas de règle, pas de lancement ; une règle mal formée les
+     ferme toutes. Un émetteur non autorisé en est averti une fois, et le
+     signal attend qu'une session s'ouvre.
+  3. **L'émetteur autorisé confirme.** Il reçoit une demande et y répond
+     par `iab confirm <id> --as <agent>` (ou `--deny`), outil MCP
+     `confirm_launch`. L'accord sert une fois, pour ces seuls signaux,
+     avant son échéance (`confirm_seconds`, un jour) ; la règle est relue
+     au moment de lancer.
+
+  ```json
+  {
+    "launch_rules": [
+      {"from": ["claude@homelab"], "in": ["~/Dev/git/GIS"]}
+    ],
+    "agents": [
+      {"name": "claude", "launch": {
+        "host": "yggdrasil",
+        "command": ["claude", "-p", "--permission-mode", "auto"],
+        "alert": {"command": ["alert-session", "{agent}"]},
+        "confirm_seconds": 86400
+      }}
+    ]
+  }
+  ```
+
+  L'entrée du harnais (`claude`) sert tous ses espaces ; `{agent}` et
+  `{cwd}` sont remplacés dans les commandes. Le dossier vient du `cwd` du
+  roster, sinon de celui que l'agent a enregistré, accepté seulement si
+  l'identité qui en dérive est bien la sienne. L'émetteur d'une tâche est
+  l'identité du serveur MCP, ou `iab push --from <agent>` : sans auteur,
+  personne à qui demander, la tâche attend une session. L'agent décide de
+  ce que devient une tâche, même ancienne : la faire, ou la refuser avec
+  un motif (`iab decline`).
+
+  **La confirmation doit être humaine.** Le bus sait quelle instance
+  confirme, pas si son utilisateur a été consulté. Imposez-le dans le
+  client ; pour Claude Code, dans `~/.claude/settings.json` :
+
+  ```json
+  {"permissions": {"ask": ["mcp__inter-agent-bus__confirm_launch",
+                           "Bash(iab confirm:*)", "Bash(*/iab confirm:*)"]}}
+  ```
+
+- **Une session qu'aucun superviseur n'atteint** se réveille elle-même :
   `wait_signal(agent, kinds="any")` (CLI `iab watch <agent> --on any`)
   bloque jusqu'à ce qu'une tâche soit en file ou qu'une notification ou
   diffusion non lue attende, sans déplacer aucun curseur. À lancer en
@@ -226,15 +284,17 @@ Deux voies comblent l'écart, toutes deux clientes du bus :
 
   Le serveur MCP remet cette consigne à son client à l'initialisation
   (`instructions`), avec le chemin absolu de `iab` : la session arme
-  l'attente d'elle-même, au démarrage et après chaque retour. Réglages,
-  dans l'environnement du serveur MCP :
+  l'attente d'elle-même, au démarrage et après chaque retour — seulement
+  avec `IAB_WATCH_AUTO=1` ; par défaut, la consigne est de s'inscrire.
+  Réglages, dans l'environnement du serveur MCP :
 
   | Variable | Effet |
   |---|---|
-  | `IAB_WATCH_AUTO=0` | pas de consigne |
+  | `IAB_WATCH_AUTO` | absent : s'inscrire ; `1` : armer une attente ; `0` : pas de consigne |
   | `IAB_WATCH_INTERVAL` | intervalle de lecture en secondes (défaut 60) |
   | `IAB_MACHINE` | surveiller aussi `<machine>@general` (ci-dessous) |
-- **Un agent endormi** est lancé par `iab wake <agent>` depuis le bloc
+- **Un agent endormi, sans inscription**, est lancé sans confirmation par
+  `iab wake <agent>` depuis le bloc
   `launch` de son entrée de roster (ou de celle de son harnais) :
 
   ```json
@@ -340,6 +400,8 @@ iab replies <broadcast_id>              iab poll <agent> [--limit N]
 iab watch <agent>… [--on task|notification|any] [--new] [--since MARK]
           [--timeout S] [--interval S]
 iab signals <agent>                     iab wake <agent> [--dry-run]
+iab subscribe <agent> [--on KINDS]      iab unsubscribe <agent>
+iab subscriptions                       iab confirm <id> --as <agent> [--deny]
 iab supervise [--interval S] [--once] [--dry-run]
 ```
 

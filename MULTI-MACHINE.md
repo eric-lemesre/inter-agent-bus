@@ -263,6 +263,22 @@ up with `iab watch --on any` in the background, long-polling the hub;
 a `new` wait keeps its mark from one long-poll to the next, so nothing
 arriving in between is missed.
 
+### Agents subscribed to alerts
+
+A subscription records the machine it is made from: only the `iab
+supervise` of that machine alerts or launches the agent, under **its**
+rules (`launch_rules` of its roster — they never travel through the hub).
+The hub guarantees that the author of a task, the launch request and the
+confirmation each come from the machine of the instance they name: a
+machine can neither sign a task as another's agent nor confirm in its
+place. Two sessions of the **same** machine are not told apart: they share
+its certificate. An instance named in a rule should be bound by an admin
+(`iab bind`), otherwise its name belongs to the first machine that uses
+it.
+
+**Upgrade the hub first**: a recent client sends the author with every
+`push_task`, which an older hub refuses.
+
 ### General queue of a machine
 
 `<machine>@general` (for instance `odin@general`) is the general queue

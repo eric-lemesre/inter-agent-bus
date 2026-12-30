@@ -529,6 +529,27 @@ headless, lire le résultat, et lancer une revue driver fiable sur un
 diff — sans un seul `python -c`, avec un historique consultable
 (`iab log`).
 
+## Phase 13 — Inscription aux alertes, lancement confirmé — **développée, non publiée**
+
+Demande du 2026-12-30 : un agent s'inscrit pour être averti au lieu
+d'armer une attente ; sans session ouverte, l'émetteur confirme le
+lancement ; toutes les sessions n'ont pas le droit de lancer un agent dans
+un dossier ; l'agent en poste décide du sort des vieilles tâches. Python
+et Rust ensemble :
+
+- **Un seul veilleur** — `subscribe` / `unsubscribe`, table
+  `subscriptions` ; `iab supervise` relit inscriptions, roster et règles à
+  chaque tour. La consigne MCP devient « s'inscrire ».
+- **Trois barrières** — alerte de la session ouverte ; `launch_rules`
+  locales, fermées par défaut, noms exacts et chemins réels ; confirmation
+  à usage unique par l'émetteur, bornée aux signaux confirmés.
+- **Moindre privilège** — la base dit qui alerter et qui demande, jamais
+  quoi exécuter ni qui en a le droit. Le moyeu rattache auteur, demande et
+  confirmation à la machine de chacun.
+- **Limite assumée** — deux sessions d'une même machine ne sont pas
+  distinguées, et le bus ne voit pas si un humain a confirmé : la règle
+  `ask` du client l'impose.
+
 ## Traçabilité
 
 | Retour de terrain | Trame | Corrections issues de la revue |

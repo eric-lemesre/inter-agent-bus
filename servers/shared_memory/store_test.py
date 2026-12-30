@@ -1524,18 +1524,25 @@ with tempfile.TemporaryDirectory() as tmp:
     store.cancel_task("g-2")
 
     ins = store.session_instructions({"agent_name": "claude@infra"}, {}, "/opt/iab")
-    check("the instructions arm one wait with the defaults",
+    check("by default the instructions subscribe and arm no wait",
+          "/opt/iab subscribe claude@infra" in ins and "iab watch" not in ins
+          and "/opt/iab confirm <id> --as claude@infra" in ins, ins)
+    ins = store.session_instructions({"agent_name": "claude@infra"},
+                                     {"IAB_WATCH_AUTO": "1"}, "/opt/iab")
+    check("IAB_WATCH_AUTO=1 arms one wait instead",
           "/opt/iab watch claude@infra --on any --new --interval 60 --timeout 86400" in ins
           and "general" not in ins, ins)
     ins = store.session_instructions({"agent_name": "claude@infra"},
-                                     {"IAB_MACHINE": "Odin", "IAB_WATCH_INTERVAL": "10"}, "iab")
+                                     {"IAB_WATCH_AUTO": "1", "IAB_MACHINE": "Odin",
+                                      "IAB_WATCH_INTERVAL": "10"}, "iab")
     check("IAB_MACHINE adds the machine queue and its rules, IAB_WATCH_INTERVAL the interval",
           "iab watch claude@infra odin@general --on any --new --interval 10" in ins
           and "iab claim odin@general --by claude@infra" in ins
           and "iab decline odin@general" in ins, ins)
     check("IAB_WATCH_AUTO=0 removes the instructions",
           store.session_instructions({"agent_name": "x@y"}, {"IAB_WATCH_AUTO": "0"}, "iab") is None)
-    ins = store.session_instructions({"agent_name": None}, {"IAB_WATCH_INTERVAL": "soon"}, "iab")
+    ins = store.session_instructions({"agent_name": None}, {
+        "IAB_WATCH_AUTO": "1", "IAB_WATCH_INTERVAL": "soon"}, "iab")
     check("without a harness the instructions point to whoami; a bad interval falls back",
           "<agent>" in ins and "whoami" in ins and "--interval 60" in ins, ins)
 
@@ -1638,6 +1645,195 @@ with tempfile.TemporaryDirectory() as tmp:
                          env=os.environ.copy(), capture_output=True, text=True, encoding="utf-8")
     check("cli presence --all lists retired identities", '"retired"' in out.stdout,
           out.stdout + out.stderr)
+
+    # ---- Alerts: subscribe once, three gates before any launch.
+    base = Path(os.path.realpath(tmp)) / "places"
+    for folder in ("proj", "other"):
+        (base / folder / ".git").mkdir(parents=True)
+    for name, folder in (("bot@proj", "proj"), ("boss@lab", "other"), ("rogue@lab", "other")):
+        store.register_agent(name, "alert test", str(base / folder))
+    check("an unknown agent cannot subscribe", store.subscribe("ghost@x").startswith("ERROR"))
+    check("an unknown kind is refused", store.subscribe("bot@proj", "task,mail").startswith("ERROR"))
+    check("a machine queue does not subscribe", store.subscribe("odin@general").startswith("ERROR"))
+    check("an agent subscribes", store.subscribe("bot@proj").startswith("OK"))
+    store.subscribe("bot@proj")
+    check("subscribing again at every start journals nothing",
+          len([e for e in json.loads(store.get_events(agent="bot@proj"))
+               if e["event"] == "subscribe"]) == 1)
+    subscribed = json.loads(store.list_subscriptions())
+    check("the list gives kinds and directory",
+          [(s["agent"], s["kinds"], s["cwd"]) for s in subscribed]
+          == [("bot@proj", ["task", "notification", "broadcast"], str(base / "proj"))],
+          str(subscribed))
+    check("a task's author must be registered",
+          store.push_task("bot@proj", "al-0", "x", author="ghost@x").startswith("ERROR: author"))
+
+    told, launched, state = (Path(tmp) / n for n in ("told.txt", "launched.txt", "session"))
+    alerter = Path(tmp) / "alerter.py"
+    alerter.write_text(
+        "import sys, pathlib\n"
+        "text = sys.stdin.buffer.read()\n"
+        "code = int(pathlib.Path(sys.argv[2]).read_text())\n"
+        "if code == 0:\n"
+        "    open(sys.argv[1], 'ab').write(sys.argv[3].encode() + b'|' + text + b'\\0')\n"
+        "sys.exit(code)\n", encoding="utf-8")
+    launcher = Path(tmp) / "launcher.py"
+    launcher.write_text("import sys\nopen(sys.argv[1], 'ab').write(sys.stdin.buffer.read() + b'\\0')\n",
+                        encoding="utf-8")
+    entry = {"name": "bot", "launch": {
+        "command": [sys.executable, str(launcher), str(launched)], "max_wakes_per_hour": 2,
+        "alert": {"command": [sys.executable, str(alerter), str(told), str(state), "{agent}"]}}}
+    rules = [{"from": ["boss@lab"], "in": [str(base / "proj")]}]
+    seen: dict = {}
+
+    def decide(rules=rules, roster=None, **kw):
+        s = next(s for s in json.loads(store.list_subscriptions()) if s["agent"] == "bot@proj")
+        return wake.alert_agent({**s, **kw}, roster or [entry], rules, seen=seen)
+
+    def inbox(agent):
+        return [n["message"] for n in json.loads(store.poll(agent))]
+
+    def requests(agent):
+        return json.loads(store.pending_signals(agent))["launch_requests"]
+
+    check("nothing waits: nothing is run", decide() == "NO_SIGNAL")
+    state.write_text("0")
+    store.push_task("bot@proj", "al-1", "x", author="boss@lab")
+    r = decide()
+    check("an open session is alerted, nothing is launched",
+          r == "ALERTED: open session" and "al-1" in told.read_text(encoding="utf-8")
+          and told.read_text(encoding="utf-8").startswith("bot@proj|") and not launched.exists(), r)
+    check("…once for the same signal", decide() == "NO_SIGNAL")
+    store.push_task("bot@proj", "al-2", "x", author="rogue@lab")
+    check("…and again for a new one", decide().startswith("ALERTED"))
+    state.write_text("7")
+    seen.clear()
+    r = decide()
+    check("a failing alert command launches nothing", r.startswith("ERROR") and "exited 7" in r, r)
+    state.write_text("3")
+    r = decide()
+    check("no open session: the allowed author is asked, the other refused",
+          r.startswith("WAITING") and "boss@lab pending" in r and "rogue@lab refused" in r
+          and not launched.exists(), r)
+    asked, turned_down = inbox("boss@lab"), inbox("rogue@lab")
+    check("the author is told how to confirm", len(asked) == 1 and "iab confirm" in asked[0], str(asked))
+    check("the other one is told it may not",
+          len(turned_down) == 1 and "do not let you" in turned_down[0]
+          and requests("rogue@lab") == [], str(turned_down))
+    decide()
+    check("neither is asked twice", inbox("boss@lab") == [] and inbox("rogue@lab") == [])
+    rid = requests("boss@lab")[0]["id"]
+    check("nobody else confirms, not even the agent itself",
+          store.confirm_launch(rid, "rogue@lab").startswith("ERROR")
+          and store.confirm_launch(rid, "bot@proj").startswith("ERROR"))
+    check("an approval cannot be spent before it is given", store.use_launch(rid, "bot@proj") != "OK")
+    check("the author confirms", store.confirm_launch(rid, "boss@lab").startswith("OK"))
+    check("…once", store.confirm_launch(rid, "boss@lab").startswith("ERROR"))
+    check("an approval names its agent", store.use_launch(rid, "boss@lab") != "OK")
+    r = decide(rules=[])
+    check("a rule withdrawn after the confirmation stops the launch",
+          "boss@lab refused" in r and not launched.exists()
+          and store.use_launch(rid, "bot@proj") != "OK", r)
+    r = decide()
+    check("…and a rule given back asks again", "boss@lab pending" in r, r)
+    store.confirm_launch(requests("boss@lab")[0]["id"], "boss@lab")
+    store.push_task("bot@proj", "al-3", "x", author="boss@lab")
+    r = decide()
+    prompt = launched.read_text(encoding="utf-8")
+    check("a confirmed launch runs, for the confirmed tasks only",
+          r.startswith("OK") and "al-1" in prompt and "al-2" not in prompt and "al-3" not in prompt
+          and "--task-id" in prompt, r + prompt[:300])
+    launched.unlink()
+    r = decide()
+    check("the approval served once: what still waits is asked again",
+          "boss@lab pending" in r and not launched.exists(), r)
+    rid = requests("boss@lab")[0]["id"]
+    check("a denial is final", store.confirm_launch(rid, "boss@lab", False).startswith("OK")
+          and "boss@lab denied" in decide() and requests("boss@lab") == [])
+    for task in ("al-1", "al-2", "al-3"):
+        store.cancel_task(task)
+
+    store.push_task("bot@proj", "al-4", "x")
+    r = decide()
+    check("a task without author launches nothing", "without author" in r and not launched.exists(), r)
+    store.cancel_task("al-4")
+    store.notify("boss@lab", "bot@proj", "just so you know")
+    check("a message without wake alerts nobody", decide() == "NO_SIGNAL")
+    store.notify("boss@lab", "bot@proj", "please", wake=True)
+    check("a message flagged wake asks its author", "boss@lab pending" in decide())
+    store.poll("bot@proj")
+
+    short = {**entry, "launch": {**entry["launch"], "confirm_seconds": 1}}
+    store.push_task("bot@proj", "al-5", "x", author="boss@lab")
+    decide(roster=[short])
+    rid = requests("boss@lab")[0]["id"]
+    time.sleep(1.2)
+    check("an expired request is not confirmed",
+          "expired" in store.confirm_launch(rid, "boss@lab") and requests("boss@lab") == [])
+    r = decide(cwd=str(base / "other"))
+    check("a registered directory that is another workspace is refused",
+          r.startswith("ERROR") and "not launched there" in r, r)
+    try:
+        (base / "proj" / "link").symlink_to(base / "other", target_is_directory=True)
+        real = os.path.realpath(base / "proj" / "link")
+        check("a symbolic link does not widen a rule",
+              not wake.rule_allows(rules, "boss@lab", real))
+    except OSError:
+        print("skip — symbolic links not permitted here")
+    check("a rule covers its directory tree, not a namesake prefix",
+          wake.rule_allows(rules, "boss@lab", str(base / "proj" / "sub"))
+          and not wake.rule_allows(rules, "boss@lab", str(base / "proj-2"))
+          and not wake.rule_allows(rules, "rogue@lab", str(base / "proj")))
+    for label, bad in (("a pattern", [{"from": ["*@lab"], "in": [str(base)]}]),
+                       ("the root", [{"from": ["boss@lab"], "in": [Path(base.anchor).as_posix()]}]),
+                       ("a relative path", [{"from": ["boss@lab"], "in": ["proj"]}]),
+                       ("an unknown key", [{"from": ["boss@lab"], "in": [str(base)], "or": 1}]),
+                       ("a string for a list", [{"from": "boss@lab", "in": [str(base)]}])):
+        try:
+            wake.check_rules(bad)
+            check(f"rules refuse {label}", False)
+        except RuntimeError:
+            check(f"rules refuse {label}", True)
+
+    roster_a = Path(tmp) / "roster-alerts.json"
+    env_a = {**os.environ, "IAB_ROSTER": str(roster_a)}
+
+    def supervised(rules):
+        roster_a.write_text(json.dumps({"agents": [entry], "launch_rules": rules}), encoding="utf-8")
+        return subprocess.run(cli + ["supervise", "--once"], env=env_a, capture_output=True,
+                              text=True, encoding="utf-8")
+
+    store.push_task("bot@proj", "al-6", "x", author="boss@lab")
+    out = supervised(rules)
+    check("supervise covers the subscribed instances of a harness entry",
+          out.returncode == 0 and "supervising bot@proj on" in out.stderr
+          and "bot@proj: WAITING" in out.stderr, out.stderr)
+    out = supervised([{"from": ["*"], "in": ["/"]}])
+    check("malformed rules stop the pass, loudly",
+          out.returncode == 1 and "launch_rules[1]" in out.stderr, out.stderr)
+    rid = requests("boss@lab")[0]["id"]
+    out = subprocess.run(cli + ["confirm", rid, "--as", "boss@lab"], env=env_a,
+                         capture_output=True, text=True, encoding="utf-8")
+    check("cli confirm round-trips", out.stdout.startswith("OK"), out.stdout + out.stderr)
+    out = supervised(rules)
+    check("supervise launches what was confirmed",
+          "bot@proj: OK: worker finished" in out.stderr and launched.exists(), out.stderr)
+    launched.unlink()
+    store.push_task("bot@proj", "al-7", "x", author="boss@lab")
+    decide()
+    store.rename_agent("boss@lab", "chief@lab")
+    check("a renamed author keeps its requests", len(requests("chief@lab")) == 1)
+    r = decide()
+    check("…but a rule names it exactly: the new name is refused", "chief@lab refused" in r, r)
+    for task in ("al-5", "al-6", "al-7"):
+        store.cancel_task(task)
+    check("an unsubscribed agent is no longer listed",
+          store.unsubscribe("bot@proj").startswith("OK") and store.list_subscriptions() == "[]"
+          and store.unsubscribe("bot@proj").startswith("ERROR"))
+    store.subscribe("bot@proj")
+    store.retire_agent("bot@proj")
+    store.retire_agent("bot@proj", undo=True)
+    check("a retirement ends the subscription", store.list_subscriptions() == "[]")
 
     del os.environ["IAB_DB"]
 

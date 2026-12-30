@@ -6,6 +6,7 @@
 //! as `-`, are read from standard input, in UTF-8, with no line-ending
 //! translation (`CONTRAT.md`, § 9).
 
+mod alerts;
 mod child;
 mod wake;
 mod worker;
@@ -84,6 +85,10 @@ enum Command {
         /// do not drop a wake-up notification in the target's mailbox
         #[arg(long)]
         no_notify: bool,
+        /// your instance: who is asked to confirm the launch of an asleep
+        /// target (without it, the task waits for a session)
+        #[arg(long = "from", default_value = "", value_name = "AGENT")]
+        author: String,
     },
     /// claim the next task of an agent's queue, under lease
     Claim {
@@ -262,6 +267,29 @@ enum Command {
     },
     /// what waits for an agent (tasks, unread notifications, broadcasts) — read only
     Signals { agent: String },
+    /// be alerted by this machine's supervisor when a signal waits, instead
+    /// of keeping a wait armed
+    Subscribe {
+        agent: String,
+        /// any (default), or a list among task,notification,broadcast
+        #[arg(long, default_value = "any", value_name = "KINDS")]
+        on: String,
+    },
+    /// stop the supervisor's alerts to an agent
+    Unsubscribe { agent: String },
+    /// the agents subscribed to alerts
+    Subscriptions,
+    /// answer a launch request addressed to you: may the agent without an
+    /// open session be started?
+    Confirm {
+        request_id: String,
+        /// your instance, the author of the task or message
+        #[arg(long = "as", value_name = "AGENT")]
+        requester: String,
+        /// refuse the launch
+        #[arg(long)]
+        deny: bool,
+    },
     /// list all known agents and their presence status
     Presence {
         /// include retired identities
@@ -440,9 +468,18 @@ fn run(command: Command) -> Result<String, Refusal> {
             priority,
             max_attempts,
             no_notify,
+            author,
         } => {
             let payload = content(payload)?;
-            bus.push_task(&agent, &task_id, &payload, priority, max_attempts, !no_notify)?
+            bus.push_task(
+                &agent,
+                &task_id,
+                &payload,
+                priority,
+                max_attempts,
+                !no_notify,
+                &author,
+            )?
         }
         Command::Claim {
             agent,
@@ -540,6 +577,14 @@ fn run(command: Command) -> Result<String, Refusal> {
             On::Any => bus.wait_signal(&agent.join(","), "any", timeout, interval, new, &since)?,
         },
         Command::Signals { agent } => bus.pending_signals(&agent)?,
+        Command::Subscribe { agent, on } => bus.subscribe(&agent, &on)?,
+        Command::Unsubscribe { agent } => bus.unsubscribe(&agent)?,
+        Command::Subscriptions => bus.list_subscriptions()?,
+        Command::Confirm {
+            request_id,
+            requester,
+            deny,
+        } => bus.confirm_launch(&request_id, &requester, !deny)?,
         Command::Presence { all } => bus.list_presence(all)?,
         Command::Log {
             task_id,

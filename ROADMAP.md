@@ -490,6 +490,26 @@ task to a worker, see it executed by a headless `iab worker`, read the
 result, and run a reliable driver review on a diff — without a single
 `python -c`, with a consultable history (`iab log`).
 
+## Phase 13 — Alert subscriptions, confirmed launches — **developed, unreleased**
+
+Request of 2026-12-30: an agent subscribes to be told instead of arming a
+wait; without an open session, the author confirms the launch; not every
+session may have an agent launched in a directory; the agent on duty
+decides what becomes of old tasks. Python and Rust together:
+
+- **A single watcher** — `subscribe` / `unsubscribe`, `subscriptions`
+  table; `iab supervise` reads subscriptions, roster and rules again at
+  every pass. The MCP instructions become "subscribe".
+- **Three gates** — alert of the open session; local `launch_rules`,
+  closed by default, exact names and real paths; a single-use confirmation
+  by the author, bounded to the confirmed signals.
+- **Least privilege** — the database says whom to alert and who asks,
+  never what to run nor who may. The hub ties author, request and
+  confirmation to the machine of each.
+- **Accepted limit** — two sessions of one machine are not told apart, and
+  the bus does not see whether a person confirmed: the client's `ask` rule
+  enforces it.
+
 ## Traceability
 
 | Field report | Roadmap | Corrections from the review |

@@ -287,6 +287,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="expired leases before dead-lettering (default: 3)")
     p.add_argument("--no-notify", action="store_true",
                    help="do not drop a wake-up notification in the target's mailbox")
+    p.add_argument("--from", dest="author", default="", metavar="AGENT",
+                   help="your instance: who is asked to confirm the launch of an asleep "
+                        "target (without it, the task waits for a session)")
 
     p = sub.add_parser("claim", help="claim the next task of an agent's queue, under lease")
     p.add_argument("agent")
@@ -395,6 +398,24 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("signals", help="what waits for an agent (tasks, unread "
                                        "notifications, broadcasts) — read only")
     p.add_argument("agent")
+
+    p = sub.add_parser("subscribe", help="be alerted by this machine's supervisor when a "
+                                         "signal waits, instead of keeping a wait armed")
+    p.add_argument("agent")
+    p.add_argument("--on", default="any", metavar="KINDS",
+                   help="any (default), or a list among task,notification,broadcast")
+
+    p = sub.add_parser("unsubscribe", help="stop the supervisor's alerts to an agent")
+    p.add_argument("agent")
+
+    sub.add_parser("subscriptions", help="the agents subscribed to alerts")
+
+    p = sub.add_parser("confirm", help="answer a launch request addressed to you: may the "
+                                       "agent without an open session be started?")
+    p.add_argument("request_id")
+    p.add_argument("--as", dest="requester", required=True, metavar="AGENT",
+                   help="your instance, the author of the task or message")
+    p.add_argument("--deny", action="store_true", help="refuse the launch")
 
     p = sub.add_parser("wake", help="launch an asleep agent if a signal waits for it, "
                                     "from the roster's `launch` block (one decision, synchronous)")
@@ -592,8 +613,12 @@ def main(argv: list[str] | None = None) -> int:
         "retire": lambda: bus.retire_agent(args.name, args.into, args.reason, args.undo),
         "push": lambda: bus.push_task(
             args.agent, args.task_id, _content(args.payload), args.priority,
-            args.max_attempts, not args.no_notify,
+            args.max_attempts, not args.no_notify, args.author,
         ),
+        "subscribe": lambda: bus.subscribe(args.agent, args.on),
+        "unsubscribe": lambda: bus.unsubscribe(args.agent),
+        "subscriptions": lambda: bus.list_subscriptions(),
+        "confirm": lambda: bus.confirm_launch(args.request_id, args.requester, not args.deny),
         "watch": lambda: _watch(args.agent, args.timeout, args.interval, args.on,
                                 args.new, args.since),
         "signals": lambda: bus.pending_signals(args.agent),

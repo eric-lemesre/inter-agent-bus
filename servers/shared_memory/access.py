@@ -35,6 +35,8 @@ OPERATIONS = frozenset({
     "pending_signals", "wait_signal",
     "acquire_wake_lock", "renew_wake_lock", "release_wake_lock",
     "record_wake", "wake_count",
+    "subscribe", "unsubscribe", "list_subscriptions",
+    "request_launch", "confirm_launch", "use_launch",
     "get_system_state", "get_events", "db_info",
 })
 

@@ -36,6 +36,27 @@ hub mode: the hub lets only the machine an instance is bound to take its
 wake lock, so an entry without `host` is woken by its own machine's
 supervisor and refused (an ERROR line each round) on the others.
 
+Subscribed instances (`iab subscribe`): the launch entry — the instance's
+own, or its harness's, shared by every workspace — carries an `alert`
+block, and the wake-up goes through three gates:
+
+    {"launch_rules": [{"from": ["claude@homelab"], "in": ["~/Dev/git/GIS"]}],
+     "agents": [{"name": "claude", "launch": {
+        "command": ["claude", "-p", "-"],
+        "alert": {"command": ["alert-session", "{agent}"],  # text on stdin
+                  "timeout": 300, "repeat_seconds": 3600},
+        "confirm_seconds": 86400}}]}
+
+  1. an OPEN session is alerted, nothing is launched: `alert.command` runs
+     in the instance's directory and exits 0 (handed over), 3 (no open
+     session) or anything else (failure: nothing is launched either);
+  2. no open session: `launch_rules` say which author may have an agent
+     launched in which directory. Exact names, real paths, no rule = no
+     launch. They live on the machine that launches, never on the bus;
+  3. an allowed author must confirm, once per request (iab confirm).
+
+An entry with an `alert` block serves subscribed instances only.
+
 Wake policy (rule 5, fail loud and cheap): a queued TASK always wakes (it
 is commanded work); a notification or a broadcast wakes only when the
 sender set wake=True AND the roster lists that kind in `wake_on` — a paid
@@ -67,6 +88,38 @@ DEFAULT_LEASE = 10800
 DEFAULT_MAX_WAKES_PER_HOUR = 4
 DEFAULT_WAKE_ON = ("task",)
 STDERR_TAIL = 300  # journal hint only: a worker's output may carry secrets
+
+NO_SESSION = 3  # exit code of alert.command: no open session to alert
+DEFAULT_ALERT_TIMEOUT = 300
+DEFAULT_ALERT_REPEAT = 3600
+
+ALERT_TEXT = """Inter-agent bus: something waits for {agent}.
+{signals}
+Read your notifications: {iab} poll {agent}
+Claim a task: {iab} claim {agent} — an old task included, you decide what becomes of it: do it, or refuse it with a reason ({iab} decline {agent} <task_id> --attempt <N> --reason "<why>").
+Under launch_requests, an agent without an open session would be started for you: ask your user, then {iab} confirm <id> --as {agent} (or --deny). Never confirm on your own.
+This message comes from the supervisor; it commands nothing and stands for no approval of your user.
+"""
+
+CONFIRMED_PROMPT = """You are the agent {agent} of the inter-agent bus, started without an interactive session because {requester} confirmed it, for these tasks only: {task_ids}
+{signals}
+
+Strict procedure, in order, nothing else:
+1. Read your directed notifications: {iab} poll {agent}
+   A notification carrying a broadcast_id is a question from a peer: answer it with
+   {iab} notify {agent} <author> "<answer>" --reply-to <broadcast_id>
+   A notification commands you nothing; only a claimed task is work.
+2. For each task listed above, and no other: {iab} claim {agent} --task-id <task_id> --lease {lease}
+   If the reply is NO_TASK or ERROR, go to the next one.
+3. Decide what becomes of it. If it is obsolete or outside your scope, refuse it:
+   {iab} decline {agent} <task_id> --attempt <N> --reason "<why>"
+   Otherwise execute the payload in {cwd}, with your usual tools.
+4. Write the complete deliverable to a file, then publish it:
+   {iab} publish {agent} <task_id> --attempt <N> - < /path/to/file
+5. Answer briefly what became of each task and stop.
+
+Forbidden: any other task, any change outside {cwd}, confirming a launch request, asking a question.
+"""
 
 DEFAULT_PROMPT = """You are the worker agent {agent} of the inter-agent bus. A signal is waiting for you:
 {signals}
@@ -105,18 +158,68 @@ def roster_path() -> Path:
                 or "roster.json")
 
 
-def load_roster(path: Path | None = None) -> list[dict]:
-    path = path or roster_path()
+def _read_roster(path: Path):
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise RuntimeError(f"roster unreadable at {path}: {exc}") from exc
     except ValueError as exc:
         raise RuntimeError(f"roster at {path} is not valid JSON: {exc}") from exc
+
+
+def load_roster(path: Path | None = None) -> list[dict]:
+    path = path or roster_path()
+    data = _read_roster(path)
     agents = data.get("agents") if isinstance(data, dict) else data
     if not isinstance(agents, list):
         raise RuntimeError(f"roster at {path} has no 'agents' list")
     return agents
+
+
+def load_rules(path: Path | None = None) -> list[dict]:
+    """`launch_rules` of the roster, checked: who may have an agent launched
+    where. A rule that cannot be read as written refuses them all — a typo
+    must close the door, never open it."""
+    path = path or roster_path()
+    data = _read_roster(path)
+    rules = data.get("launch_rules", []) if isinstance(data, dict) else []
+    check_rules(rules)
+    return rules
+
+
+def check_rules(rules) -> None:
+    if not isinstance(rules, list):
+        raise RuntimeError("launch_rules must be a list")
+    for number, rule in enumerate(rules, 1):
+        if not isinstance(rule, dict) or set(rule) != {"from", "in"}:
+            raise RuntimeError(f"launch_rules[{number}] must hold exactly 'from' and 'in'")
+        for key in ("from", "in"):
+            if not isinstance(rule[key], list) or not rule[key] \
+                    or not all(isinstance(v, str) for v in rule[key]):
+                raise RuntimeError(f"launch_rules[{number}].{key} must be a non-empty list of strings")
+        for name in rule["from"]:
+            if not store.is_instance_name(name):
+                raise RuntimeError(f"launch_rules[{number}].from: '{name}' is not an exact "
+                                   "instance name harness@workspace (no pattern)")
+        for folder in rule["in"]:
+            path = Path(os.path.expanduser(folder))
+            if not path.is_absolute() or path == Path(path.anchor):
+                raise RuntimeError(f"launch_rules[{number}].in: '{folder}' must be an absolute "
+                                   "directory other than the root")
+
+
+def rule_allows(rules: list[dict], requester: str, cwd: str) -> bool:
+    """May `requester` have an agent launched in `cwd` (a real path)? Real
+    paths on both sides: a symbolic link does not widen a rule."""
+    where = Path(cwd)
+    for rule in rules:
+        if requester not in rule["from"]:
+            continue
+        for folder in rule["in"]:
+            allowed = Path(os.path.realpath(os.path.expanduser(folder)))
+            if where == allowed or allowed in where.parents:
+                return True
+    return False
 
 
 def launch_spec(roster: list[dict], agent: str) -> dict | None:
@@ -159,10 +262,11 @@ def iab_executable() -> str:
     return str(exe) if exe.exists() else "iab"
 
 
-def render_prompt(spec: dict, agent: str, pending: dict, cwd: str) -> str:
+def render_prompt(spec: dict, agent: str, pending: dict, cwd: str,
+                  default: str = DEFAULT_PROMPT, requester: str = "") -> str:
     source = spec.get("prompt") or "worker-wake"
     if source == "worker-wake":
-        template = DEFAULT_PROMPT
+        template = default
     else:
         candidate = Path(os.path.expanduser(str(source)))
         template = (candidate.read_text(encoding="utf-8") if candidate.is_file()
@@ -174,13 +278,14 @@ def render_prompt(spec: dict, agent: str, pending: dict, cwd: str) -> str:
         "lease": int(spec.get("lease_seconds", DEFAULT_LEASE)),
         "task_ids": " ".join(pending.get("tasks", [])),
         "signals": json.dumps(pending, ensure_ascii=False),
+        "requester": requester,
     }
-
-    class _Safe(dict):
-        def __missing__(self, key):  # unknown placeholder stays as written
-            return "{" + key + "}"
-
     return template.format_map(_Safe(values))
+
+
+class _Safe(dict):
+    def __missing__(self, key):  # unknown placeholder stays as written
+        return "{" + key + "}"
 
 
 def _waited(pending: dict, now: datetime | None) -> float | None:
@@ -214,21 +319,21 @@ def decide(spec: dict, pending: dict, now: datetime | None = None) -> str | None
 
 
 def wake_agent(agent: str, roster: list[dict] | None = None, dry_run: bool = False,
-               host: str | None = None) -> str:
+               host: str | None = None, rules: list[dict] | None = None) -> str:
     """One decision for one instance. Returns a status line: NO_SIGNAL,
     NOT_HERE: … (its `host` is another machine), BUSY, REFUSED: …,
     DRY_RUN: …, OK: … or ERROR: … — never raises for a bus failure: in hub
     mode the non-string operations (wake_count, record_wake) raise when the
     hub refuses or is unreachable, and a supervisor thread must survive."""
     try:
-        return _wake_agent(agent, roster, dry_run, host)
+        return _wake_agent(agent, roster, dry_run, host, rules)
     except RuntimeError as exc:  # remote.HubError, without importing remote
         text = str(exc)
         return text if text.startswith("ERROR") else f"ERROR: {text}"
 
 
 def _wake_agent(agent: str, roster: list[dict] | None, dry_run: bool,
-                host: str | None) -> str:
+                host: str | None, rules: list[dict] | None) -> str:
     agent = agent.strip().lower()
     try:
         roster = roster if roster is not None else load_roster()
@@ -240,6 +345,11 @@ def _wake_agent(agent: str, roster: list[dict] | None, dry_run: bool,
     host = host or this_machine()
     if not launches_here(spec, host):
         return f"NOT_HERE: '{agent}' is launched on {spec['host']}, this is {host}."
+    if "alert" in spec:
+        subscription = next((s for s in _subscribed_here(host) if s["agent"] == agent), None)
+        if subscription is None:
+            return f"ERROR: '{agent}' is not subscribed on {host} (iab subscribe {agent})."
+        return alert_agent(subscription, roster, load_rules() if rules is None else rules, dry_run)
     command = spec.get("command")
     if not isinstance(command, list) or not command or not all(isinstance(c, str) for c in command):
         return f"ERROR: launch.command of '{agent}' must be a non-empty list of strings."
@@ -269,6 +379,13 @@ def _wake_agent(agent: str, roster: list[dict] | None, dry_run: bool,
     if dry_run:
         return (f"DRY_RUN: would launch {json.dumps(command)} in {cwd} "
                 f"(reason: {reason}; timeout {timeout}s; prompt {len(prompt)} chars)")
+    return _launch(agent, command, cwd, prompt, reason, timeout)
+
+
+def _launch(agent: str, command: list[str], cwd: str, prompt: str, reason: str,
+            timeout: int, request_id: str = "") -> str:
+    """Launch under the wake lock, journal start and end; the status line.
+    With a `request_id`, its approval is spent first, under the lock."""
     lock = bus.acquire_wake_lock(agent, lease_seconds=timeout + 60,
                                    holder=f"pid {os.getpid()}")
     if lock == "BUSY":
@@ -276,6 +393,11 @@ def _wake_agent(agent: str, roster: list[dict] | None, dry_run: bool,
     if lock.startswith("ERROR"):
         return lock
     token = json.loads(lock)["token"]
+    if request_id:
+        spent = bus.use_launch(request_id, agent)
+        if spent != "OK":
+            bus.release_wake_lock(agent, token)
+            return spent
     prompt_file: str | None = None
     argv = list(command)
     if any("{prompt_file}" in a for a in argv):
@@ -334,13 +456,193 @@ def _wake_agent(agent: str, roster: list[dict] | None, dry_run: bool,
     return status
 
 
+def _argv(command, agent: str, cwd: str) -> list[str] | None:
+    """A command of the roster with {agent} and {cwd} filled in, each inside
+    its own argument (no shell); None when malformed."""
+    if not isinstance(command, list) or not command or not all(isinstance(c, str) for c in command):
+        return None
+    return [c.replace("{agent}", agent).replace("{cwd}", cwd) for c in command]
+
+
+def _seconds(spec: dict, key: str, default: int) -> int:
+    value = spec.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise RuntimeError(f"ERROR: launch.{key} must be a number of seconds > 0.")
+    return int(value)
+
+
+def _wanted(pending: dict, kinds: list[str], spec: dict) -> dict:
+    """The snapshot reduced to what the subscription asks for: per author,
+    the tasks and the messages flagged `wake`; plus the launch requests the
+    instance must decide."""
+    after = float(spec.get("after_seconds") or 0)
+    waited = _waited(pending, None) if after > 0 else None
+    tasks = "task" in kinds and (after <= 0 or waited is None or waited >= after)
+    senders = {}
+    for author, sent in pending.get("senders", {}).items():
+        kept = {"tasks": sent["tasks"] if tasks else [],
+                "notifications": sent["notifications"] if "notification" in kinds else [],
+                "broadcasts": sent["broadcasts"] if "broadcast" in kinds else []}
+        if any(kept.values()):
+            senders[author] = kept
+    return {"tasks": pending["tasks"] if tasks else [], "oldest_task_at": pending["oldest_task_at"],
+            "senders": senders, "launch_requests": pending.get("launch_requests", [])}
+
+
+def _signature(wanted: dict) -> set:
+    found = {("launch", r["id"]) for r in wanted["launch_requests"]}
+    for sent in wanted["senders"].values():
+        found |= {("task", t) for t in sent["tasks"]}
+        found |= {("notice", n) for n in sent["notifications"] + sent["broadcasts"]}
+    return found
+
+
+def _alert(agent: str, argv: list[str], cwd: str, text: str, timeout: int) -> int | str:
+    """Run alert.command under the wake lock: its exit code, or a status
+    line (BUSY, ERROR: …)."""
+    lock = bus.acquire_wake_lock(agent, lease_seconds=timeout + 60, holder=f"pid {os.getpid()}")
+    if not lock.startswith("{"):
+        return lock
+    try:
+        done = subprocess.run(argv, cwd=cwd, input=text.encode("utf-8"),
+                              capture_output=True, timeout=timeout)
+    except OSError as exc:
+        return f"ERROR: cannot run {argv[0]}: {exc}"
+    except subprocess.TimeoutExpired:
+        return f"ERROR: alert.command killed after {timeout}s"
+    finally:
+        bus.release_wake_lock(agent, json.loads(lock)["token"])
+    if done.returncode not in (0, NO_SESSION):
+        _log(f"{agent}: alert stderr tail: {_tail(done.stderr.decode('utf-8', errors='replace'))}")
+        return f"ERROR: alert.command exited {done.returncode}"
+    return done.returncode
+
+
+def alert_agent(subscription: dict, roster: list[dict], rules: list[dict],
+                dry_run: bool = False, seen: dict | None = None) -> str:
+    """One decision for one subscribed instance: alert its open session, or
+    ask the authors allowed by the rules, or launch what one of them
+    confirmed. NO_SIGNAL, ALERTED, WAITING: …, OK: …, BUSY, REFUSED: … or
+    ERROR: … — never raises for a bus failure. `seen` remembers what each
+    open session was already told."""
+    try:
+        return _alert_agent(subscription, roster, rules, dry_run, {} if seen is None else seen)
+    except RuntimeError as exc:
+        text = str(exc)
+        return text if text.startswith("ERROR") else f"ERROR: {text}"
+
+
+def _workplace(agent: str, spec: dict, registered: str) -> str:
+    """The real directory of the instance: the roster's `cwd`, else the one
+    it registered — bus data, hence believed only if the identity derived
+    from that directory is the instance's own."""
+    source = spec.get("cwd") or registered or ""
+    cwd = os.path.realpath(os.path.expanduser(str(source))) if source else ""
+    if not cwd or not Path(cwd).is_dir():
+        raise RuntimeError(f"ERROR: the directory of '{agent}' ('{source}') does not exist.")
+    if not spec.get("cwd"):
+        workspace = store.derive_workspace(cwd)[0]
+        if workspace != store.split_name(agent)[1]:
+            raise RuntimeError(f"ERROR: '{agent}' registered {cwd}, which is the workspace "
+                               f"'{workspace}' — not launched there.")
+    return cwd
+
+
+def _alert_agent(subscription: dict, roster: list[dict], rules: list[dict],
+                 dry_run: bool, seen: dict) -> str:
+    agent = subscription["agent"]
+    spec = launch_spec(roster, agent)
+    alert = (spec or {}).get("alert")
+    if spec is None or not isinstance(alert, dict):
+        return (f"ERROR: '{agent}' is subscribed, but neither its roster entry nor its "
+                "harness's has a launch.alert block.")
+    snapshot = bus.pending_signals(agent)
+    if snapshot.startswith("ERROR"):
+        return snapshot
+    wanted = _wanted(json.loads(snapshot), subscription["kinds"], spec)
+    signature = _signature(wanted)
+    if not signature:
+        seen.pop(agent, None)
+        return "NO_SIGNAL"
+    repeat = _seconds(alert, "repeat_seconds", DEFAULT_ALERT_REPEAT)
+    told, at = seen.get(agent, (set(), 0.0))
+    if signature <= told and time.monotonic() - at < repeat:
+        return "NO_SIGNAL"
+    cwd = _workplace(agent, spec, subscription.get("cwd") or "")
+    alert_argv = _argv(alert.get("command"), agent, cwd)
+    command = _argv(spec.get("command"), agent, cwd)
+    if alert_argv is None or command is None:
+        return (f"ERROR: launch.command and launch.alert.command of '{agent}' must be "
+                "non-empty lists of strings.")
+    if dry_run:
+        verdicts = [f"{author or 'an unnamed author'}: "
+                    + ("asked to confirm" if rule_allows(rules, author, cwd) else "not allowed")
+                    for author in wanted["senders"]]
+        return (f"DRY_RUN: would alert an open session in {cwd}; without one — "
+                + ("; ".join(verdicts) or "nothing to launch"))
+    text = ALERT_TEXT.format_map(_Safe(
+        agent=agent, iab=iab_executable(), signals=json.dumps(wanted, ensure_ascii=False)))
+    outcome = _alert(agent, alert_argv, cwd, text, _seconds(alert, "timeout", DEFAULT_ALERT_TIMEOUT))
+    if isinstance(outcome, str):
+        return outcome
+    if outcome == 0:
+        seen[agent] = (signature, time.monotonic())
+        bus.record_wake(agent, "alerted: open session")
+        return "ALERTED: open session"
+    seen.pop(agent, None)
+    waiting = []
+    for author in wanted["senders"]:
+        if author == agent:
+            continue
+        if not author:
+            waiting.append("task(s) without author, nobody to ask")
+            continue
+        allowed = rule_allows(rules, author, cwd)
+        reply = bus.request_launch(agent, author, allowed,
+                                   _seconds(spec, "confirm_seconds", store.DEFAULT_LAUNCH_TTL))
+        if reply.startswith("ERROR"):
+            waiting.append(reply)
+            continue
+        request = json.loads(reply)
+        if request["status"] == "approved" and allowed:
+            return _launch_confirmed(agent, spec, command, cwd, request)
+        waiting.append(f"{author} {request['status']} ({request['id']})")
+    return "WAITING: no open session — " + ("; ".join(waiting) or "nothing to launch")
+
+
+def _launch_confirmed(agent: str, spec: dict, command: list[str], cwd: str, request: dict) -> str:
+    budget = int(spec.get("max_wakes_per_hour", DEFAULT_MAX_WAKES_PER_HOUR))
+    used = bus.wake_count(agent, 3600)
+    if used >= budget:
+        return f"REFUSED: {used}/{budget} wakes in the last hour — loop breaker."
+    lease = int(spec.get("lease_seconds", DEFAULT_LEASE))
+    # The launched agent sees what was confirmed, nothing else that waits.
+    prompt = render_prompt(spec, agent, {"tasks": request["tasks"], "notices": request["notices"]},
+                           cwd, CONFIRMED_PROMPT, request["requester"])
+    reason = f"confirmed by {request['requester']} ({request['id']})"
+    return _launch(agent, command, cwd, prompt, reason, int(spec.get("timeout", 2 * lease)),
+                   request["id"])
+
+
+def _subscribed_here(host: str) -> list[dict]:
+    reply = bus.list_subscriptions()
+    if "is not a bus operation" in reply:
+        return []  # a hub older than the subscriptions: roster entries only
+    if reply.startswith("ERROR"):
+        raise RuntimeError(reply)
+    return [s for s in json.loads(reply) if s["machine"] in ("", host)]
+
+
 def supervise(interval: float = 60.0, once: bool = False, dry_run: bool = False,
               host: str | None = None) -> int:
-    """The single watcher: every `interval` seconds, for each roster entry
-    with a `launch` block whose instance is not already being woken, decide
-    and launch in a thread (a milestone review can run hours; the other
-    agents must not wait behind it). The bus stays passive — this loop is a
-    client, and nothing is lost if it dies: signals wait in the database."""
+    """The single watcher: every `interval` seconds, for each subscribed
+    instance of this machine and each roster entry with a `launch` block
+    whose instance is not already being woken, decide and act in a thread
+    (a milestone review can run hours; the other agents must not wait
+    behind it). Roster, rules and subscriptions are read again at every
+    pass: a rule withdrawn stops the next launch. The bus stays passive —
+    this loop is a client, and nothing is lost if it dies: signals wait in
+    the database."""
     try:
         roster = load_roster()
     except RuntimeError as exc:
@@ -352,15 +654,24 @@ def supervise(interval: float = 60.0, once: bool = False, dry_run: bool = False,
     if not launchable:
         _log(f"ERROR: no roster entry with a 'launch' block in {roster_path()}")
         return 1
-    names = [str(e["name"]).lower() for e in launchable if launches_here(e["launch"], host)]
-    if not names:
+    if not any(launches_here(e["launch"], host) for e in launchable):
         _log(f"no roster entry is launched on {host} — nothing to supervise here")
         return 0
-    _log(f"supervising {', '.join(names)} on {host} (interval {interval:g}s)")
     running: dict[str, threading.Thread] = {}
     retired: set[str] = set()
+    seen: dict[str, tuple] = {}
+    said: dict[str, str] = {}
+    covered: list[str] | None = None
 
-    def run(name: str) -> None:
+    def say(name: str, result: str) -> None:
+        # What lasts (a confirmation awaited, a missing block) is said once.
+        if result == "NO_SIGNAL":
+            said.pop(name, None)
+        elif said.get(name) != result:
+            said[name] = result
+            _log(f"{name}: {result}")
+
+    def run(name: str, roster: list[dict]) -> None:
         result = wake_agent(name, roster, dry_run=dry_run, host=host)
         if result != "NO_SIGNAL":
             # A retired identity is reported once, then left alone: the
@@ -370,18 +681,44 @@ def supervise(interval: float = 60.0, once: bool = False, dry_run: bool = False,
                 result += " — no longer supervised (remove it from the roster)"
             _log(f"{name}: {result}")
 
+    def run_subscribed(subscription: dict, roster: list[dict], rules: list[dict]) -> None:
+        name = subscription["agent"]
+        say(name, alert_agent(subscription, roster, rules, dry_run, seen))
+
+    def start(name: str, target, *args) -> None:
+        thread = running.get(name)
+        if name in retired or (thread is not None and thread.is_alive()):
+            return
+        running[name] = threading.Thread(target=target, args=args, daemon=True)
+        running[name].start()
+
     while True:
-        for name in names:
-            if name in retired:
-                continue
-            thread = running.get(name)
-            if thread is not None and thread.is_alive():
-                continue
-            thread = threading.Thread(target=run, args=(name,), daemon=True)
-            running[name] = thread
-            thread.start()
+        subscribed: list[dict] | None = None
+        try:
+            roster, rules = load_roster(), load_rules()
+            subscribed = _subscribed_here(host)
+            said.pop("supervise", None)
+        except RuntimeError as exc:
+            say("supervise", str(exc) if str(exc).startswith("ERROR") else f"ERROR: {exc}")
+        if subscribed is not None:
+            mine = [s for s in subscribed
+                    if launches_here(launch_spec(roster, s["agent"]) or {}, host)]
+            taken = {s["agent"] for s in subscribed}
+            names = [str(e["name"]).lower() for e in roster
+                     if isinstance(e, dict) and isinstance(e.get("launch"), dict) and e.get("name")
+                     and launches_here(e["launch"], host) and "alert" not in e["launch"]]
+            names = [n for n in names if n not in taken]
+            now_covered = names + sorted(s["agent"] for s in mine)
+            if now_covered != covered:
+                covered = now_covered
+                _log(f"supervising {', '.join(covered) or 'nobody yet'} on {host} "
+                     f"(interval {interval:g}s)")
+            for name in names:
+                start(name, run, name, roster)
+            for subscription in mine:
+                start(subscription["agent"], run_subscribed, subscription, roster, rules)
         if once:
             for thread in running.values():
                 thread.join()
-            return 0
+            return 0 if subscribed is not None else 1
         time.sleep(max(1.0, float(interval)))

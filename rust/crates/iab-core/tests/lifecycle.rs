@@ -18,7 +18,7 @@ fn json(text: &str) -> Value {
 #[test]
 fn push_should_refuse_an_unknown_agent() {
     let (_dir, bus) = bus();
-    let out = bus.push_task("ghost@conf", "t", "x", 1, 3, true).unwrap();
+    let out = bus.push_task("ghost@conf", "t", "x", 1, 3, true, "").unwrap();
     assert!(
         out.starts_with("ERROR: agent 'ghost@conf' not registered."),
         "{out}"
@@ -28,16 +28,16 @@ fn push_should_refuse_an_unknown_agent() {
 #[test]
 fn push_should_refuse_a_duplicate_task_id() {
     let (_dir, bus) = bus();
-    bus.push_task("alpha@conf", "t", "x", 1, 3, true).unwrap();
-    let out = bus.push_task("alpha@conf", "t", "y", 1, 3, true).unwrap();
+    bus.push_task("alpha@conf", "t", "x", 1, 3, true, "").unwrap();
+    let out = bus.push_task("alpha@conf", "t", "y", 1, 3, true, "").unwrap();
     assert_eq!(out, "ERROR: task_id 't' already exists.");
 }
 
 #[test]
 fn claim_should_serve_the_highest_priority_first() {
     let (_dir, bus) = bus();
-    bus.push_task("alpha@conf", "low", "x", 1, 3, true).unwrap();
-    bus.push_task("alpha@conf", "high", "x", 9, 3, true).unwrap();
+    bus.push_task("alpha@conf", "low", "x", 1, 3, true, "").unwrap();
+    bus.push_task("alpha@conf", "high", "x", 9, 3, true, "").unwrap();
     let claimed = json(&bus.claim_task("alpha@conf", 60, None, "").unwrap());
     assert_eq!(claimed["task_id"], "high");
 }
@@ -51,7 +51,7 @@ fn claim_should_answer_no_task_on_an_empty_queue() {
 #[test]
 fn claim_should_reoffer_an_expired_lease_with_the_next_attempt() {
     let (_dir, bus) = bus();
-    bus.push_task("alpha@conf", "t", "x", 1, 3, true).unwrap();
+    bus.push_task("alpha@conf", "t", "x", 1, 3, true, "").unwrap();
     bus.claim_task("alpha@conf", -1, None, "").unwrap();
     let again = json(&bus.claim_task("alpha@conf", 60, None, "").unwrap());
     assert_eq!(again["attempts"], 2);
@@ -60,7 +60,7 @@ fn claim_should_reoffer_an_expired_lease_with_the_next_attempt() {
 #[test]
 fn publish_should_refuse_a_stale_attempt() {
     let (_dir, bus) = bus();
-    bus.push_task("alpha@conf", "t", "x", 1, 3, true).unwrap();
+    bus.push_task("alpha@conf", "t", "x", 1, 3, true, "").unwrap();
     bus.claim_task("alpha@conf", -1, None, "").unwrap();
     bus.claim_task("alpha@conf", 60, None, "").unwrap();
     let out = bus
@@ -72,7 +72,7 @@ fn publish_should_refuse_a_stale_attempt() {
 #[test]
 fn claim_should_dead_letter_an_exhausted_task() {
     let (_dir, bus) = bus();
-    bus.push_task("alpha@conf", "t", "x", 1, 1, true).unwrap();
+    bus.push_task("alpha@conf", "t", "x", 1, 1, true, "").unwrap();
     bus.claim_task("alpha@conf", -1, None, "").unwrap();
     assert_eq!(bus.claim_task("alpha@conf", 60, None, "").unwrap(), "NO_TASK");
 }
@@ -81,7 +81,7 @@ fn claim_should_dead_letter_an_exhausted_task() {
 fn payload_should_come_back_byte_for_byte() {
     let (_dir, bus) = bus();
     let payload = "é — ✓ 🚀\r\nB\rC\n";
-    bus.push_task("alpha@conf", "t", payload, 1, 3, true).unwrap();
+    bus.push_task("alpha@conf", "t", payload, 1, 3, true, "").unwrap();
     let claimed = json(&bus.claim_task("alpha@conf", 60, None, "").unwrap());
     assert_eq!(claimed["payload"], payload);
 }
@@ -100,7 +100,7 @@ fn poll_should_advance_the_cursor() {
 fn a_bare_harness_should_be_refused_when_ambiguous() {
     let (_dir, bus) = bus();
     bus.register_agent("alpha@other", "", "", None).unwrap();
-    let out = bus.push_task("alpha", "t", "x", 1, 3, true).unwrap();
+    let out = bus.push_task("alpha", "t", "x", 1, 3, true, "").unwrap();
     assert!(out.starts_with("ERROR: 'alpha' is ambiguous"), "{out}");
 }
 
@@ -127,7 +127,7 @@ fn a_watched_machine_queue_should_be_registered_and_reported_under_by() {
 #[test]
 fn a_new_wait_should_ignore_what_already_waits() {
     let (_dir, bus) = bus();
-    bus.push_task("alpha@conf", "old", "x", 1, 3, true).unwrap();
+    bus.push_task("alpha@conf", "old", "x", 1, 3, true, "").unwrap();
     let answer = json(&bus.wait_signal("alpha@conf", "any", 0.0, 0.2, true, "").unwrap());
     assert_eq!(answer["signalled"], false, "{answer}");
 }
@@ -136,7 +136,7 @@ fn a_new_wait_should_ignore_what_already_waits() {
 fn a_wait_from_a_mark_should_catch_what_came_after_it() {
     let (_dir, bus) = bus();
     let first = json(&bus.wait_signal("alpha@conf", "task", 0.0, 0.2, true, "").unwrap());
-    bus.push_task("alpha@conf", "late", "x", 1, 3, true).unwrap();
+    bus.push_task("alpha@conf", "late", "x", 1, 3, true, "").unwrap();
     let since = first["since"].as_str().unwrap();
     let answer = json(
         &bus.wait_signal("alpha@conf", "task", 0.0, 0.2, false, since)
@@ -150,7 +150,7 @@ fn a_declined_machine_task_should_go_back_to_the_others_only() {
     let (_dir, bus) = bus();
     bus.wait_signal("odin@general", "any", 0.0, 0.2, false, "")
         .unwrap();
-    bus.push_task("odin@general", "g", "x", 1, 3, true).unwrap();
+    bus.push_task("odin@general", "g", "x", 1, 3, true, "").unwrap();
     let claimed = json(&bus.claim_task("odin@general", 60, None, "alpha@conf").unwrap());
     let attempt = claimed["attempts"].as_i64();
     bus.decline_task("odin@general", "g", "not mine", attempt, "alpha@conf")
@@ -166,7 +166,7 @@ fn a_declined_machine_task_should_go_back_to_the_others_only() {
 #[test]
 fn a_declined_personal_task_should_be_settled_with_its_reason() {
     let (_dir, bus) = bus();
-    bus.push_task("alpha@conf", "p", "x", 1, 3, true).unwrap();
+    bus.push_task("alpha@conf", "p", "x", 1, 3, true, "").unwrap();
     bus.claim_task("alpha@conf", 60, None, "").unwrap();
     bus.decline_task("alpha@conf", "p", "out of scope", None, "")
         .unwrap();
@@ -184,7 +184,7 @@ fn a_refusal_should_need_a_reason() {
 fn merged() -> (tempfile::TempDir, Bus) {
     let (dir, bus) = bus();
     bus.register_agent("beta@conf", "", "", None).unwrap();
-    bus.push_task("alpha@conf", "q", "x", 1, 3, true).unwrap();
+    bus.push_task("alpha@conf", "q", "x", 1, 3, true, "").unwrap();
     bus.poll("beta@conf", 100).unwrap();
     let out = bus
         .retire_agent("alpha@conf", "beta@conf", "test", false)
@@ -210,7 +210,7 @@ fn a_merge_should_hand_the_unread_notifications_above_the_successor_cursor() {
 #[test]
 fn a_retired_name_should_be_refused_with_its_successor() {
     let (_dir, bus) = merged();
-    let out = bus.push_task("alpha@conf", "late", "x", 1, 3, true).unwrap();
+    let out = bus.push_task("alpha@conf", "late", "x", 1, 3, true, "").unwrap();
     assert_eq!(
         out,
         "ERROR: agent 'alpha@conf' is retired — merged into 'beta@conf'; address 'beta@conf'."
@@ -220,7 +220,7 @@ fn a_retired_name_should_be_refused_with_its_successor() {
 #[test]
 fn a_retirement_should_be_refused_while_a_task_is_claimed() {
     let (_dir, bus) = bus();
-    bus.push_task("alpha@conf", "c", "x", 1, 3, true).unwrap();
+    bus.push_task("alpha@conf", "c", "x", 1, 3, true, "").unwrap();
     bus.claim_task("alpha@conf", 900, None, "").unwrap();
     let out = bus.retire_agent("alpha@conf", "", "", false).unwrap();
     assert!(

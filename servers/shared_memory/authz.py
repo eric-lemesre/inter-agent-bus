@@ -46,13 +46,17 @@ ACTING = {
     "poll": "agent",
     "acquire_wake_lock": "agent", "renew_wake_lock": "agent",
     "release_wake_lock": "agent", "record_wake": "agent",
+    # The author of a task is who may later confirm a launch: a machine
+    # names only its own instances.
+    "push_task": "author", "subscribe": "agent", "unsubscribe": "agent",
+    "request_launch": "agent", "use_launch": "agent", "confirm_launch": "requester",
 }
 # Operations whose core function uses the name AS WRITTEN (no address
 # resolution): the literal name is what must be bound — resolving it here
 # could skip the check on an ambiguous bare harness the core accepts.
 _LITERAL = {"register_agent", "rename_agent", "retire_agent", "publish_result", "decline_task",
             "touch_presence", "record_wake", "touch_identity", "acquire_wake_lock", "renew_wake_lock",
-            "release_wake_lock"}
+            "release_wake_lock", "use_launch"}
 DEFAULT_ORCHESTRATORS = ("role:admin",)
 
 

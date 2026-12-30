@@ -243,6 +243,22 @@ passe la suite de conformité (§ 11) sur chaque paire d'implémentations.
   inconnu ne retient jamais une tâche. Tout ce qui n'est pas un nombre
   >= 0 est refusé par les deux : `ERROR: launch.after_seconds of
   '<agent>' must be a number of seconds >= 0.`
+- Instances inscrites (table `subscriptions`) : une entrée dont `launch`
+  porte un bloc `alert` ne sert qu'elles. Réponses : `ALERTED: open
+  session`, `WAITING: no open session — …`, ou celles d'un lancement.
+  `alert.command` sort en 0 (remis), 3 (aucune session), autre (`ERROR:`,
+  rien n'est lancé). L'alerte et le lancement prennent le verrou de
+  réveil ; seul un lancement compte dans le budget.
+- `launch_rules` : une liste d'objets à deux clés exactement, `from` (noms
+  exacts) et `in` (dossiers absolus, hors racine), comparés en chemins
+  réels. Une règle mal formée arrête le tour (`supervise --once` rend 1).
+- `launch_requests` : `pending`, `approved`, `denied`, `refused`, `used`,
+  `void` ; expirée quand `expires_at` est passé. Un accord est consommé
+  sous le verrou de réveil, juste avant le lancement. Les mêmes signaux ne
+  font jamais deux demandes ; un accord dépensé en permet une nouvelle.
+- `tasks.author` (vide si inconnu) et les champs `senders` (par auteur, ce
+  qui peut réveiller) et `launch_requests` (à trancher par l'instance)
+  des instantanés sont communs aux implémentations.
 
 ## 11. Suite de conformité
 
@@ -340,6 +356,7 @@ réveille. L'intégration continue le joue sur SQLite et sur le banc TLS.
 - L'initialisation porte la consigne de réveil (`instructions`) de
   `session_instructions` dans `store.py`, mot pour mot, au chemin près
   de la commande `iab` placée à côté du serveur (`iab` s'il n'y en a
-  pas) ; `IAB_WATCH_AUTO=0` n'en envoie aucune.
+  pas) : s'inscrire par défaut, armer une attente avec
+  `IAB_WATCH_AUTO=1` ; `IAB_WATCH_AUTO=0` n'en envoie aucune.
 - Le serveur natif refuse `IAB_HUB` à chaque appel, comme la ligne de
   commande native (§ 1).

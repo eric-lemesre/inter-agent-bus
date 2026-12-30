@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 iab-core.workspace = true
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 gethostname.workspace = true
 tempfile.workspace = true

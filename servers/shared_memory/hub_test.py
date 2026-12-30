@@ -847,6 +847,39 @@ with tempfile.TemporaryDirectory() as tmp:
     r = bus.retire_agent("renamed@gamma")
     check("retire is an orchestrator operation",
           r.startswith("ERROR") and "orchestrator" in r, r)
+    # Alerts through the hub: subscription, author and confirmation belong
+    # to the machine of the instance they name.
+    os.environ["IAB_MACHINE_DIR"] = str(gamma_dir)
+    bus.register_agent("asleep@gamma", "alerts")
+    check("an instance subscribes from its own machine",
+          bus.subscribe("asleep@gamma").startswith("OK"))
+    listed = [s for s in json.loads(bus.list_subscriptions()) if s["agent"] == "asleep@gamma"]
+    check("…which the subscription records", [s["machine"] for s in listed] == ["gamma"], listed)
+    os.environ["IAB_MACHINE_DIR"] = alpha_dir
+    bus.register_agent("asker@alpha", "alerts")
+    r = bus.unsubscribe("asleep@gamma")
+    check("another machine cannot unsubscribe it", "belongs to machine 'gamma'" in r, r)
+    r = bus.push_task("asleep@gamma", "alert-1", "x", author="asker@alpha")
+    check("a task carries an author of the sending machine", r.startswith("OK"), r)
+    r = bus.request_launch("asleep@gamma", "asker@alpha", True)
+    check("only the machine of the agent requests its launch", "belongs to machine 'gamma'" in r, r)
+    os.environ["IAB_MACHINE_DIR"] = str(gamma_dir)
+    r = bus.push_task("asleep@gamma", "alert-2", "x", author="asker@alpha")
+    check("a machine cannot sign a task as another's instance",
+          "belongs to machine 'alpha'" in r, r)
+    asked = json.loads(bus.request_launch("asleep@gamma", "asker@alpha", True))
+    r = bus.confirm_launch(asked["id"], "asker@alpha")
+    check("the machine that asks cannot confirm in the author's name",
+          "belongs to machine 'alpha'" in r, r)
+    os.environ["IAB_MACHINE_DIR"] = alpha_dir
+    r = bus.confirm_launch(asked["id"], "asker@alpha")
+    check("the author's machine confirms", r.startswith("OK"), r)
+    r = bus.use_launch(asked["id"], "asleep@gamma")
+    check("…and cannot spend the approval itself", "belongs to machine 'gamma'" in r, r)
+    os.environ["IAB_MACHINE_DIR"] = str(gamma_dir)
+    check("the agent's machine spends it", bus.use_launch(asked["id"], "asleep@gamma") == "OK")
+    store.cancel_task("alert-1")
+
     try:
         authz.Authz({"accepts_from": {"kimi@*": "machine:alpha"}})
         refused = False

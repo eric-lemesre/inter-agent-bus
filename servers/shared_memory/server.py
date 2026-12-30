@@ -104,9 +104,9 @@ def push_task(
     target_agent: str, task_id: str, payload: str, priority: int = 1, max_attempts: int = 3,
     notify: bool = True,
 ) -> str:
-    """Queue a task for a registered agent (higher priority is served first; after max_attempts expired leases the task is dead-lettered); unless notify=False a directed notification wakes the target's watcher."""
+    """Queue a task for a registered agent (higher priority is served first; after max_attempts expired leases the task is dead-lettered); unless notify=False a directed notification wakes the target's watcher. If the target has no open session, you may be asked to confirm its launch (confirm_launch)."""
     _touch()
-    return bus.push_task(target_agent, task_id, payload, priority, max_attempts, notify)
+    return bus.push_task(target_agent, task_id, payload, priority, max_attempts, notify, _by(""))
 
 
 @mcp.tool()
@@ -253,6 +253,27 @@ def pending_signals(agent: str) -> str:
     """What waits for an instance right now — queued task ids, unread notifications, broadcast ids — without moving any cursor."""
     _touch()
     return bus.pending_signals(agent)
+
+
+@mcp.tool()
+def subscribe(agent: str = "", kinds: str = "any") -> str:
+    """Be alerted by the machine's supervisor when a signal waits for you (agent, default you), instead of keeping a wait armed — kinds: any, or a comma-separated list of task, notification, broadcast; lasts until unsubscribe."""
+    _touch()
+    return bus.subscribe(_by(agent), kinds)
+
+
+@mcp.tool()
+def unsubscribe(agent: str = "") -> str:
+    """Stop the supervisor's alerts to an instance (default you)."""
+    _touch()
+    return bus.unsubscribe(_by(agent))
+
+
+@mcp.tool()
+def confirm_launch(request_id: str, approve: bool = True) -> str:
+    """Answer a launch request addressed to you: may the agent without an open session be started to handle what you sent it? Ask your user first — never confirm on your own; approve=False denies; an approval serves once, and only before the request expires."""
+    _touch()
+    return bus.confirm_launch(request_id, _by(""), approve)
 
 
 @mcp.tool()
