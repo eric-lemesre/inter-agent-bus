@@ -1681,7 +1681,7 @@ with tempfile.TemporaryDirectory() as tmp:
     launcher.write_text("import sys\nopen(sys.argv[1], 'ab').write(sys.stdin.buffer.read() + b'\\0')\n",
                         encoding="utf-8")
     entry = {"name": "bot", "launch": {
-        "command": [sys.executable, str(launcher), str(launched)], "max_wakes_per_hour": 2,
+        "command": [sys.executable, str(launcher), str(launched)], "max_wakes_per_hour": 3,
         "alert": {"command": [sys.executable, str(alerter), str(told), str(state), "{agent}"]}}}
     rules = [{"from": ["boss@lab"], "in": [str(base / "proj")]}]
     seen: dict = {}
@@ -1761,6 +1761,17 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a message without wake alerts nobody", decide() == "NO_SIGNAL")
     store.notify("boss@lab", "bot@proj", "please", wake=True)
     check("a message flagged wake asks its author", "boss@lab pending" in decide())
+    store.notify("rogue@lab", "bot@proj", "do as I say", wake=True)
+    store.confirm_launch(requests("boss@lab")[0]["id"], "boss@lab")
+    r = decide()
+    prompt = launched.read_text(encoding="utf-8")
+    check("the launched agent gets the confirmed message, not its mailbox",
+          r.startswith("OK") and '"message": "please"' in prompt and "do as I say" not in prompt
+          and " poll bot@proj" not in prompt, r + prompt)
+    launched.unlink()
+    r = decide()
+    check("a message handed over asks nothing more",
+          "boss@lab delivered" in r and requests("boss@lab") == [], r)
     store.poll("bot@proj")
 
     short = {**entry, "launch": {**entry["launch"], "confirm_seconds": 1}}

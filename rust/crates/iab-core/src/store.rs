@@ -688,6 +688,19 @@ fn open_launches<C: Connection>(conn: &mut C, requester: &str) -> Result<Vec<Jso
     .collect()
 }
 
+/// The text of these notifications, in this order.
+fn messages<C: Connection>(conn: &mut C, seqs: &[i64]) -> Result<Vec<Json>, Error> {
+    let mut out = Vec::with_capacity(seqs.len());
+    for seq in seqs {
+        let rows = conn.query(
+            "SELECT seq, broadcast_id, message FROM notifications WHERE seq=?",
+            &[(*seq).into()],
+        )?;
+        out.extend(rows.iter().map(row_json));
+    }
+    Ok(out)
+}
+
 /// 16 hexadecimal digits, new at each call. An identifier, not a secret:
 /// what authorizes is who the requester is.
 fn fresh_id(seed: &str) -> String {
@@ -2567,7 +2580,10 @@ impl Bus {
     /// session: may `requester`, the author of signals waiting for it, have
     /// it launched? `allowed` is the verdict of the local rules: allowed, the
     /// requester is asked to confirm; otherwise it is told once that it may
-    /// not. The same signals never ask twice.
+    /// not. The same signals never ask twice. Once approved, the answer
+    /// carries the confirmed `messages`: the launched agent gets those and
+    /// never its whole mailbox; handed over, they ask for nothing more
+    /// (`delivered`).
     pub fn request_launch(
         &self,
         agent: &str,
@@ -2595,18 +2611,40 @@ impl Bus {
             let Some(row) = rows.first() else {
                 return Ok(format!("ERROR: agent '{target}' is not subscribed."));
             };
-            let now_waiting = Waiting::sent_by(c, &target, &asker, row.text("kinds")?)?;
+            let mut now_waiting = Waiting::sent_by(c, &target, &asker, row.text("kinds")?)?;
             if now_waiting.is_empty() {
                 return Ok(format!("ERROR: no signal of '{asker}' waits for '{target}'."));
             }
             let now = clock::now_iso();
-            let answer = |id: &str, status: &str, of: &Waiting, until: &str| -> Result<String, Error> {
+            let mut handed = None;
+            for old in c.query(
+                "SELECT id, notices FROM launch_requests WHERE agent=? AND requester=? \
+                 AND status='used'",
+                &[target.as_str().into(), asker.as_str().into()],
+            )? {
+                let given: Vec<i64> = serde_json::from_str(old.text("notices")?)?;
+                let before = now_waiting.notices.len();
+                now_waiting.notices.retain(|n| !given.contains(n));
+                if now_waiting.notices.len() < before {
+                    handed = Some(old.text("id")?.to_owned());
+                }
+            }
+            let answer = |c: &mut _, id: &str, status: &str, of: &Waiting, until: &str| {
                 let still = of.shared_with(&now_waiting);
+                let messages = if status == "approved" {
+                    messages(c, &still.notices)?
+                } else {
+                    Vec::new()
+                };
                 Ok(pytext::dumps(&json!({
                     "id": id, "status": status, "agent": target, "requester": asker,
-                    "tasks": still.tasks, "notices": still.notices, "expires_at": until,
+                    "tasks": still.tasks, "notices": still.notices, "messages": messages,
+                    "expires_at": until,
                 }))?)
             };
+            if let Some(id) = handed.filter(|_| now_waiting.is_empty()) {
+                return answer(c, &id, "delivered", &now_waiting, &now);
+            }
             for old in c.query(
                 "SELECT id, status, tasks, notices, expires_at FROM launch_requests \
                  WHERE agent=? AND requester=? AND status NOT IN ('used','void') \
@@ -2629,7 +2667,7 @@ impl Bus {
                     _ => allowed && of.covers(&now_waiting),
                 };
                 if settled {
-                    return answer(old.text("id")?, status, &of, until);
+                    return answer(c, old.text("id")?, status, &of, until);
                 }
             }
             void_launches(c, &target, Some(&asker))?;
@@ -2683,7 +2721,7 @@ impl Bus {
                 Some(&target),
                 &format!("{status}: {id} for {asker} ({what})"),
             )?;
-            answer(&id, status, &now_waiting, &until)
+            answer(c, &id, status, &now_waiting, &until)
         })
     }
 

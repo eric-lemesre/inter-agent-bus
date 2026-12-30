@@ -195,6 +195,16 @@ class Authz:
             refused = self._refuses_channel(principals)
             if refused:
                 return refused, None
+        if (op == "request_launch" and arguments.get("allowed")) or (
+                op == "confirm_launch" and arguments.get("approve")):
+            # A launch rule names an instance: first come is not trust, only
+            # an admin's binding says whose name it is.
+            asker, unresolved = store.resolve_agent(str(arguments.get("requester", "")))
+            if unresolved:
+                return unresolved, None
+            if registry.pinned_machine(asker) is None:
+                return (f"ERROR: agent '{asker}' may not have an agent launched: no admin "
+                        f"bound it to its machine (`iab bind {asker} <machine>`)."), None
         if op in ("claim_task", "decline_task"):
             # `by` names a second instance (who claims or refuses from a
             # shared queue): another machine's instance may not be named.

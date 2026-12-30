@@ -226,7 +226,8 @@ Trois voies comblent l'écart, toutes clientes du bus :
      par `iab confirm <id> --as <agent>` (ou `--deny`), outil MCP
      `confirm_launch`. L'accord sert une fois, pour ces seuls signaux,
      avant son échéance (`confirm_seconds`, un jour) ; la règle est relue
-     au moment de lancer.
+     au moment de lancer. L'agent lancé ne reçoit que les tâches et
+     messages confirmés, jamais le reste de sa boîte.
 
   ```json
   {

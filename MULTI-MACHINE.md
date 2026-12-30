@@ -272,9 +272,9 @@ The hub guarantees that the author of a task, the launch request and the
 confirmation each come from the machine of the instance they name: a
 machine can neither sign a task as another's agent nor confirm in its
 place. Two sessions of the **same** machine are not told apart: they share
-its certificate. An instance named in a rule should be bound by an admin
-(`iab bind`), otherwise its name belongs to the first machine that uses
-it.
+its certificate. An instance named in a rule must be bound by an admin
+(`iab bind`): a name taken on first use proves nothing, and the hub then
+refuses both request and approval.
 
 **Upgrade the hub first**: a recent client sends the author with every
 `push_task`, which an older hub refuses.

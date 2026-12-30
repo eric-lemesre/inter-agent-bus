@@ -867,6 +867,12 @@ with tempfile.TemporaryDirectory() as tmp:
     r = bus.push_task("asleep@gamma", "alert-2", "x", author="asker@alpha")
     check("a machine cannot sign a task as another's instance",
           "belongs to machine 'alpha'" in r, r)
+    r = bus.request_launch("asleep@gamma", "asker@alpha", True)
+    check("a requester bound on first use only gets no launch",
+          r.startswith("ERROR") and "iab bind asker@alpha" in r, r)
+    os.environ["IAB_MACHINE_DIR"] = alpha_dir
+    admin.call("bind", {"agent": "asker@alpha", "machine": "alpha"})
+    os.environ["IAB_MACHINE_DIR"] = str(gamma_dir)
     asked = json.loads(bus.request_launch("asleep@gamma", "asker@alpha", True))
     r = bus.confirm_launch(asked["id"], "asker@alpha")
     check("the machine that asks cannot confirm in the author's name",

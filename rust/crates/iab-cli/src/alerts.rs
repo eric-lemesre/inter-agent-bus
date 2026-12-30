@@ -413,7 +413,7 @@ struct Request {
     status: String,
     requester: String,
     tasks: Vec<String>,
-    notices: Vec<i64>,
+    messages: Vec<Json>,
 }
 
 fn or_nothing(parts: &[String]) -> String {
@@ -455,7 +455,7 @@ fn launch_confirmed(
     // The launched agent sees what was confirmed, nothing else that waits.
     let mut confirmed = Map::new();
     confirmed.insert("tasks".into(), json!(request.tasks));
-    confirmed.insert("notices".into(), json!(request.notices));
+    confirmed.insert("messages".into(), json!(request.messages));
     let prompt = wake::render_prompt(
         spec,
         agent,

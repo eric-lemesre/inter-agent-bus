@@ -214,7 +214,8 @@ close the gap, all clients of the bus:
      with `iab confirm <id> --as <agent>` (or `--deny`), MCP tool
      `confirm_launch`. The approval serves once, for those signals only,
      before it expires (`confirm_seconds`, one day); the rule is read again
-     at launch time.
+     at launch time. The launched agent gets the confirmed tasks and
+     messages only, never the rest of its mailbox.
 
   ```json
   {

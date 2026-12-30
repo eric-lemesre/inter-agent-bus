@@ -562,11 +562,25 @@ def alerts(a: Impl, b: Impl, tag: str) -> None:
         ran = supervised(a, rules)
         check(f"{tag} the confirmed launch runs, for the confirmed task only",
               "bot@proj: OK: worker finished" in ran.err and prompt.read_text(encoding="utf-8")
-              == 'bot@proj t1 boss@lab {"tasks": ["t1"], "notices": []}', ran.err)
+              == 'bot@proj t1 boss@lab {"tasks": ["t1"], "messages": []}', ran.err)
         prompt.unlink()
         ran = supervised(b, rules)
         check(f"{tag} the approval served once", "boss@lab pending" in ran.err and not prompt.exists(),
               ran.err)
+        for task in ("t1", "t2"):
+            a("cancel", task)
+        a("notify", "rogue@lab", "bot@proj", "not confirmed", "--wake")
+        b("notify", "boss@lab", "bot@proj", "une question — ✓", "--wake")
+        supervised(a, rules)
+        a("confirm", b("signals", "boss@lab").json()["launch_requests"][0]["id"], "--as", "boss@lab")
+        ran = supervised(b, rules)
+        text = prompt.read_text(encoding="utf-8")
+        check(f"{tag} the launched agent gets the confirmed message, not the others",
+              "une question — ✓" in text and "not confirmed" not in text, text + ran.err)
+        prompt.unlink()
+        ran = supervised(a, rules)
+        check(f"{tag} a message handed over asks nothing more",
+              "boss@lab delivered" in ran.err and not prompt.exists(), ran.err)
         check(f"{tag} an agent unsubscribes",
               ok_line(b("unsubscribe", "bot@proj")) and a("subscriptions").json() == [])
 

@@ -286,8 +286,8 @@ confirmation viennent chacun de la machine de l'instance nommée : une
 machine ne peut ni signer une tâche au nom de l'agent d'une autre, ni
 confirmer à sa place. Deux sessions d'une **même** machine, elles, ne sont
 pas distinguées : elles partagent son certificat. Une instance nommée dans
-une règle devrait être rattachée par un admin (`iab bind`), sinon son nom
-appartient à la première machine qui s'en sert.
+une règle doit être rattachée par un admin (`iab bind`) : un nom pris au
+premier usage ne prouve rien, le moyeu refuse alors demande et accord.
 
 **Mettre à jour le moyeu d'abord** : un client récent joint l'auteur à
 chaque `push_task`, ce qu'un moyeu plus ancien refuse.

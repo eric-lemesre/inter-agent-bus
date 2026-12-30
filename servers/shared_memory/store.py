@@ -2104,7 +2104,10 @@ def request_launch(agent: str, requester: str, allowed: bool = False,
     machine. Allowed, the requester is asked to confirm (`pending`);
     otherwise it is told once that it may not (`refused`). Idempotent: the
     same signals never ask twice, and a decision is never asked again.
-    Returns the request (id, status, tasks, notices, expires_at)."""
+    Returns the request (id, status, tasks, notices, expires_at); once
+    approved, with the confirmed `messages` themselves — the launched agent
+    gets those and never its whole mailbox, where others write too. A
+    message handed over that way asks for nothing more (`delivered`)."""
     with _db() as conn, _write(conn):
         target, error = _resolve_target(conn, agent)
         if error:
@@ -2125,12 +2128,24 @@ def request_launch(agent: str, requester: str, allowed: bool = False,
         if not tasks and not notices:
             return f"ERROR: no signal of '{asker}' waits for '{target}'."
         now = _now()
+        handed = {}
+        for old in conn.execute("SELECT id, notices FROM launch_requests WHERE agent=? AND "
+                                "requester=? AND status='used'", (target, asker)).fetchall():
+            handed.update(dict.fromkeys(json.loads(old["notices"]), old["id"]))
+        given = [n for n in notices if n in handed]
+        notices = [n for n in notices if n not in handed]
 
         def answer(rid: str, status: str, of: list, about: list, until: str) -> str:
+            kept = [n for n in about if n in notices]
+            messages = [dict(conn.execute(
+                "SELECT seq, broadcast_id, message FROM notifications WHERE seq=?",
+                (n,)).fetchone()) for n in kept] if status == "approved" else []
             return json.dumps({"id": rid, "status": status, "agent": target, "requester": asker,
-                               "tasks": [t for t in of if t in tasks],
-                               "notices": [n for n in about if n in notices],
-                               "expires_at": until}, ensure_ascii=False)
+                               "tasks": [t for t in of if t in tasks], "notices": kept,
+                               "messages": messages, "expires_at": until}, ensure_ascii=False)
+
+        if not tasks and not notices:
+            return answer(handed[given[-1]], "delivered", [], [], now)
 
         for old in conn.execute(
                 "SELECT id, status, tasks, notices, expires_at FROM launch_requests "
