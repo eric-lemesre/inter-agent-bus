@@ -266,13 +266,19 @@ arriving in between is missed.
 ### Agents subscribed to alerts
 
 A subscription records the machine it is made from: only the `iab
-supervise` of that machine alerts or launches the agent, under **its**
-rules (`launch_rules` of its roster — they never travel through the hub).
+supervise` of that machine alerts or launches the agent.
+
+- **Within a machine**, its agents may ask for any launch, no rule needed.
+- **From one machine to another, never by default.** An agent of the
+  machine that would launch allows it there: `iab allow-launch
+  <agent> <directory>`. The grant is a local file; it never travels
+  through the hub.
+
 The hub guarantees that the author of a task, the launch request and the
 confirmation each come from the machine of the instance they name: a
 machine can neither sign a task as another's agent nor confirm in its
 place. Two sessions of the **same** machine are not told apart: they share
-its certificate. An instance named in a rule must be bound by an admin
+its certificate. An instance of another machine named in a rule must be bound by an admin
 (`iab bind`): a name taken on first use proves nothing, and the hub then
 refuses both request and approval.
 

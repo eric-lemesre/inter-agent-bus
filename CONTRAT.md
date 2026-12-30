@@ -247,7 +247,12 @@ suite (§ 11) on every pair of implementations.
   `alert.command` exits 0 (handed over), 3 (no session), anything else
   (`ERROR:`, nothing is launched). Alert and launch take the wake lock;
   only a launch counts in the budget.
-- `launch_rules`: a list of objects of exactly two keys, `from` (exact
+- An author proven to be of the launching machine needs no rule: on a hub,
+  the same binding as the agent's; without one, a SQLite file whose
+  database has no `agent_machines` table. A shared PostgreSQL server
+  proves nothing: every author needs a rule there.
+- `launch_rules` (roster) and the file `IAB_LAUNCH_RULES` written by
+  `allow-launch`: a list of objects of exactly two keys, `from` (exact
   names) and `in` (absolute directories, not the root), compared as real
   paths. A malformed rule stops the pass (`supervise --once` returns 1).
 - `launch_requests`: `pending`, `approved`, `denied`, `refused`, `used`,

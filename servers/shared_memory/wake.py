@@ -118,7 +118,7 @@ Strict procedure, in order, nothing else:
    {iab} publish {agent} <task_id> --attempt <N> - < /path/to/file
 5. Answer briefly what became of each task and stop.
 
-Forbidden: any other task, reading your mailbox (poll), any change outside {cwd}, confirming a launch request, asking a question.
+Forbidden: any other task, reading your mailbox (poll), any change outside {cwd}, confirming a launch request, allowing another machine to launch (allow-launch), asking a question.
 """
 
 DEFAULT_PROMPT = """You are the worker agent {agent} of the inter-agent bus. A signal is waiting for you:
@@ -177,14 +177,85 @@ def load_roster(path: Path | None = None) -> list[dict]:
 
 
 def load_rules(path: Path | None = None) -> list[dict]:
-    """`launch_rules` of the roster, checked: who may have an agent launched
-    where. A rule that cannot be read as written refuses them all — a typo
-    must close the door, never open it."""
+    """Which agents of OTHER machines may have an agent launched here, and
+    where: `launch_rules` of the roster, then what an agent of this machine
+    granted (allow_launch). A rule that cannot be read as written refuses
+    them all — a typo must close the door, never open it."""
     path = path or roster_path()
     data = _read_roster(path)
     rules = data.get("launch_rules", []) if isinstance(data, dict) else []
     check_rules(rules)
+    return rules + granted_rules()
+
+
+def granted_path() -> Path:
+    """The rules granted on this machine: a local file, never the bus —
+    writing it takes a process of this machine."""
+    return Path(os.environ.get("IAB_LAUNCH_RULES") or store.DATA_DIR / "launch_rules.json")
+
+
+def granted_rules() -> list[dict]:
+    path = granted_path()
+    try:
+        rules = json.loads(path.read_text(encoding="utf-8"))
+        check_rules(rules)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise RuntimeError(f"{path}: {exc}") from exc
     return rules
+
+
+def allow_launch(agent: str, folders: list[str], remove: bool = False) -> str:
+    """Let an agent of another machine have agents launched HERE, in these
+    directory trees — or, with `remove`, no longer anywhere."""
+    agent = agent.strip().lower()
+    if not store.is_instance_name(agent):
+        return f"ERROR: '{agent}' is not an exact instance name harness@workspace (no pattern)."
+    if bool(folders) == remove:
+        return "ERROR: name the directories to allow, or --remove alone."
+    try:
+        rules = granted_rules()
+    except RuntimeError as exc:
+        return f"ERROR: {exc}"
+    if remove:
+        if not any(agent in rule["from"] for rule in rules):
+            return f"ERROR: nothing was granted to '{agent}' here."
+        rules = [{**rule, "from": [n for n in rule["from"] if n != agent]} for rule in rules]
+        rules = [rule for rule in rules if rule["from"]]
+        done = f"OK: what was granted to '{agent}' here is withdrawn."
+    else:
+        places = []
+        for folder in folders:
+            place = Path(os.path.realpath(os.path.expanduser(folder)))
+            if not place.is_dir() or place == Path(place.anchor):
+                return f"ERROR: '{folder}' must be an existing directory other than the root."
+            places.append(str(place))
+        rule = next((r for r in rules if r["from"] == [agent]), None)
+        if rule is None:
+            rule = {"from": [agent], "in": []}
+            rules.append(rule)
+        rule["in"] += [p for p in dict.fromkeys(places) if p not in rule["in"]]
+        done = f"OK: '{agent}' may ask for launches here, in: {', '.join(rule['in'])}."
+    path = granted_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # A new file (owner-only) moved into place: never read half-written.
+        fd, fresh = tempfile.mkstemp(prefix="launch_rules-", dir=path.parent)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(rules, indent=2, ensure_ascii=False) + "\n")
+        os.replace(fresh, path)
+    except OSError as exc:
+        return f"ERROR: cannot write {path}: {exc}"
+    return done
+
+
+def list_rules() -> str:
+    """What was granted on this machine (the roster's rules apart)."""
+    try:
+        return json.dumps(granted_rules(), ensure_ascii=False)
+    except RuntimeError as exc:
+        return f"ERROR: {exc}"
 
 
 def check_rules(rules) -> None:
@@ -521,7 +592,7 @@ def _alert(agent: str, argv: list[str], cwd: str, text: str, timeout: int) -> in
 def alert_agent(subscription: dict, roster: list[dict], rules: list[dict],
                 dry_run: bool = False, seen: dict | None = None) -> str:
     """One decision for one subscribed instance: alert its open session, or
-    ask the authors allowed by the rules, or launch what one of them
+    ask its author (of this machine, or allowed by the rules), or launch what one of them
     confirmed. NO_SIGNAL, ALERTED, WAITING: …, OK: …, BUSY, REFUSED: … or
     ERROR: … — never raises for a bus failure. `seen` remembers what each
     open session was already told."""
@@ -576,7 +647,8 @@ def _alert_agent(subscription: dict, roster: list[dict], rules: list[dict],
                 "non-empty lists of strings.")
     if dry_run:
         verdicts = [f"{author or 'an unnamed author'}: "
-                    + ("asked to confirm" if rule_allows(rules, author, cwd) else "not allowed")
+                    + ("asked to confirm" if rule_allows(rules, author, cwd)
+                       else "asked to confirm if on this machine, else refused")
                     for author in wanted["senders"]]
         return (f"DRY_RUN: would alert an open session in {cwd}; without one — "
                 + ("; ".join(verdicts) or "nothing to launch"))
@@ -604,7 +676,7 @@ def _alert_agent(subscription: dict, roster: list[dict], rules: list[dict],
             waiting.append(reply)
             continue
         request = json.loads(reply)
-        if request["status"] == "approved" and allowed:
+        if request["status"] == "approved":  # never answered to an author not allowed
             return _launch_confirmed(agent, spec, command, cwd, request)
         waiting.append(f"{author} {request['status']} ({request['id']})")
     return "WAITING: no open session — " + ("; ".join(waiting) or "nothing to launch")

@@ -216,13 +216,17 @@ Trois voies comblent l'écart, toutes clientes du bus :
      de l'alerte sur stdin, et sort en 0 (remis), 3 (aucune session
      ouverte) ou autre (échec : rien n'est lancé). Un même signal n'est
      annoncé qu'une fois, puis rappelé après `repeat_seconds` (3600).
-  2. **Aucune session : la règle locale.** `launch_rules` dit **qui**
-     (`from`, des noms exacts, sans motif) peut faire lancer un agent
-     **dans quels dossiers** (`in`, chemins réels, liens symboliques
-     résolus). Pas de règle, pas de lancement ; une règle mal formée les
-     ferme toutes. Un émetteur non autorisé en est averti une fois, et le
-     signal attend qu'une session s'ouvre.
-  3. **L'émetteur autorisé confirme.** Il reçoit une demande et y répond
+  2. **Aucune session : de quel poste vient l'émetteur ?** Du même poste,
+     aucune règle : tous ses agents peuvent demander. D'un autre poste,
+     **jamais par défaut** : un agent du poste qui lancerait doit d'abord
+     l'autoriser, sur place, par nom exact et dossier —
+     `iab allow-launch claude@homelab ~/Dev/git/GIS` (`--remove` retire
+     l'accord, `iab launch-rules` les liste). L'accord est un fichier
+     local, qu'aucun autre poste ne peut écrire (`IAB_LAUNCH_RULES` ; les
+     `launch_rules` du roster s'y ajoutent, même format). Chemins réels ;
+     une règle mal formée les ferme toutes. Un émetteur refusé en est
+     averti une fois, et le signal attend qu'une session s'ouvre.
+  3. **L'émetteur confirme**, où qu'il soit. Il reçoit une demande et y répond
      par `iab confirm <id> --as <agent>` (ou `--deny`), outil MCP
      `confirm_launch`. L'accord sert une fois, pour ces seuls signaux,
      avant son échéance (`confirm_seconds`, un jour) ; la règle est relue
@@ -231,9 +235,6 @@ Trois voies comblent l'écart, toutes clientes du bus :
 
   ```json
   {
-    "launch_rules": [
-      {"from": ["claude@homelab"], "in": ["~/Dev/git/GIS"]}
-    ],
     "agents": [
       {"name": "claude", "launch": {
         "host": "yggdrasil",
@@ -254,13 +255,15 @@ Trois voies comblent l'écart, toutes clientes du bus :
   ce que devient une tâche, même ancienne : la faire, ou la refuser avec
   un motif (`iab decline`).
 
-  **La confirmation doit être humaine.** Le bus sait quelle instance
-  confirme, pas si son utilisateur a été consulté. Imposez-le dans le
+  **Confirmation et autorisation doivent être humaines.** Le bus sait
+  quelle instance confirme, pas si son utilisateur a été consulté. Imposez-le dans le
   client ; pour Claude Code, dans `~/.claude/settings.json` :
 
   ```json
   {"permissions": {"ask": ["mcp__inter-agent-bus__confirm_launch",
-                           "Bash(iab confirm:*)", "Bash(*/iab confirm:*)"]}}
+                           "Bash(iab confirm:*)", "Bash(*/iab confirm:*)",
+                           "Bash(iab allow-launch:*)",
+                           "Bash(*/iab allow-launch:*)"]}}
   ```
 
 - **Une session qu'aucun superviseur n'atteint** se réveille elle-même :
@@ -405,6 +408,8 @@ iab subscribe <agent> [--on KINDS]      iab unsubscribe <agent>
 iab subscriptions                       iab confirm <id> --as <agent> [--deny]
 iab supervise [--interval S] [--once] [--dry-run]
 iab purge [--dry-run] [--history-days N] [--requests-days N]
+iab allow-launch <agent> <dir>… | <agent> --remove
+iab launch-rules
 ```
 
 `iab watch` est la primitive du superviseur (unité systemd utilisateur,
@@ -507,6 +512,8 @@ autre agent (règle du routeur).
   `{chemin: espace}` (défaut : `workspaces.json` du dossier de données).
 - `IAB_MODEL` — modèle porté par la session, repris sur le bus tant que
   l'agent n'en déclare pas un lui-même (`iab worker --model`).
+- `IAB_LAUNCH_RULES` — chemin des lancements autorisés aux agents d'autres
+  postes (défaut : `launch_rules.json` du dossier de données).
 - `IAB_WATCH_AUTO`, `IAB_WATCH_INTERVAL`, `IAB_MACHINE` — la consigne
   de réveil du serveur MCP (voir *Réveil*).
 

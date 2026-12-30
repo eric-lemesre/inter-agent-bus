@@ -258,7 +258,12 @@ passe la suite de conformité (§ 11) sur chaque paire d'implémentations.
   `alert.command` sort en 0 (remis), 3 (aucune session), autre (`ERROR:`,
   rien n'est lancé). L'alerte et le lancement prennent le verrou de
   réveil ; seul un lancement compte dans le budget.
-- `launch_rules` : une liste d'objets à deux clés exactement, `from` (noms
+- Un auteur prouvé du poste qui lance n'a besoin d'aucune règle : sur un
+  moyeu, le même rattachement que l'agent ; sans moyeu, un fichier SQLite
+  dont la base n'a pas de table `agent_machines`. Un serveur PostgreSQL
+  partagé ne prouve rien : tout auteur y a besoin d'une règle.
+- `launch_rules` (roster) et le fichier `IAB_LAUNCH_RULES` qu'écrit
+  `allow-launch` : une liste d'objets à deux clés exactement, `from` (noms
   exacts) et `in` (dossiers absolus, hors racine), comparés en chemins
   réels. Une règle mal formée arrête le tour (`supervise --once` rend 1).
 - `launch_requests` : `pending`, `approved`, `denied`, `refused`, `used`,

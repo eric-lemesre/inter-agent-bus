@@ -500,8 +500,9 @@ decides what becomes of old tasks. Python and Rust together:
 - **A single watcher** — `subscribe` / `unsubscribe`, `subscriptions`
   table; `iab supervise` reads subscriptions, roster and rules again at
   every pass. The MCP instructions become "subscribe".
-- **Three gates** — alert of the open session; local `launch_rules`,
-  closed by default, exact names and real paths; a single-use confirmation
+- **Three gates** — alert of the open session; no rule within a machine,
+  but from another one never by default: an agent of the machine allows it
+  there (`iab allow-launch`, exact names and real paths); a single-use confirmation
   by the author, bounded to the confirmed signals.
 - **Least privilege** — the database says whom to alert and who asks,
   never what to run nor who may. The hub ties author, request and

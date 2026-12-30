@@ -279,14 +279,20 @@ rien de ce qui arrive entre deux n'est perdu.
 ### Agents inscrits aux alertes
 
 L'inscription retient la machine d'où elle est faite : seul l'`iab
-supervise` de cette machine alerte ou lance l'agent, avec **ses** règles
-(`launch_rules` de son roster — elles ne passent jamais par le moyeu). Le
-moyeu garantit que l'auteur d'une tâche, la demande de lancement et la
+supervise` de cette machine alerte ou lance l'agent.
+
+- **Sur un même poste**, ses agents peuvent demander tout lancement, sans
+  règle.
+- **D'un poste à un autre, jamais par défaut.** Un agent du poste qui
+  lancerait l'autorise sur place : `iab allow-launch <agent> <dossier>`.
+  L'accord est un fichier local ; il ne passe jamais par le moyeu.
+
+Le moyeu garantit que l'auteur d'une tâche, la demande de lancement et la
 confirmation viennent chacun de la machine de l'instance nommée : une
 machine ne peut ni signer une tâche au nom de l'agent d'une autre, ni
 confirmer à sa place. Deux sessions d'une **même** machine, elles, ne sont
-pas distinguées : elles partagent son certificat. Une instance nommée dans
-une règle doit être rattachée par un admin (`iab bind`) : un nom pris au
+pas distinguées : elles partagent son certificat. Une instance d'un autre
+poste nommée dans une règle doit être rattachée par un admin (`iab bind`) : un nom pris au
 premier usage ne prouve rien, le moyeu refuse alors demande et accord.
 
 **Mettre à jour le moyeu d'abord** : un client récent joint l'auteur à

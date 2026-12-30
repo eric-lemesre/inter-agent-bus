@@ -85,6 +85,7 @@ class Impl:
                if not k.startswith(("IAB_", "ORCHESTRATOR_"))
                and k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
         env["IAB_DB"] = self.db
+        env["IAB_LAUNCH_RULES"] = str(self.cwd / "no-rules.json")  # never the operator's
         env.update(extra or {})
         return env
 
@@ -505,6 +506,57 @@ def supervise(a: Impl, b: Impl, tag: str) -> None:
         check(f"{tag} the launch is journaled", len(starts) == 1, str(starts))
 
 
+def _several_machines(impl: Impl, known: bool = True) -> None:
+    """Make the database one that knows machines (a hub's, opened directly):
+    no author is then proven to be of this machine."""
+    with closing(dialect.for_target(impl.db if PG else Path(impl.db)).connect()) as conn, \
+            conn.dialect.write(conn):
+        conn.execute("CREATE TABLE agent_machines(agent TEXT PRIMARY KEY, machine TEXT NOT NULL)"
+                     if known else "DROP TABLE agent_machines")
+
+
+def launch_rights(a: Impl, b: Impl, tag: str) -> None:
+    """Across machines nobody launches until an agent of the machine allows
+    it; within one machine no rule is needed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(os.path.realpath(tmp))
+        place = tmp / "proj"
+        (place / ".git").mkdir(parents=True)
+        roster = tmp / "roster.json"
+        roster.write_text(json.dumps({"agents": [{"name": "bot", "launch": {
+            "command": _writer(tmp / "prompt"),
+            "alert": {"command": [sys.executable, "-c", "raise SystemExit(3)"]}}}]}), encoding="utf-8")
+        env = {"IAB_ROSTER": str(roster), "IAB_LAUNCH_RULES": str(tmp / "sub" / "rules.json")}
+        a("register", "bot@proj", "--cwd", str(place))
+        a("register", "far@lab")
+        a("subscribe", "bot@proj")
+        a("push", "bot@proj", "t1", "x", "--from", "far@lab")
+        _several_machines(a)
+        ran = a("supervise", "--once", env=env)
+        check(f"{tag} refused by default", "far@lab refused" in ran.err, ran.err)
+        for args in (["*@lab", str(place)], ["far@lab", str(tmp / "none")], ["far@lab"],
+                     ["far@lab", "/"], ["far@lab", "--remove"]):
+            out = [impl("allow-launch", *args, env=env) for impl in (a, b)]
+            check(f"{tag} allow-launch {args[0]} {len(args)} is refused alike",
+                  refused(out[0]) and out[0].out == out[1].out, str(out))
+        check(f"{tag} an agent of the machine allows it",
+              ok_line(a("allow-launch", "far@lab", str(place), env=env)))
+        out = [impl("allow-launch", "far@lab", str(place), env=env).out for impl in (a, b)]
+        check(f"{tag} allowing twice changes nothing, same answer", out[0] == out[1], str(out))
+        rules = [impl("launch-rules", env=env).out for impl in (a, b)]
+        check(f"{tag} both list the same grant", rules[0] == rules[1]
+              and json.loads(rules[0]) == [{"from": ["far@lab"], "in": [str(place)]}], str(rules))
+        ran = b("supervise", "--once", env=env)
+        check(f"{tag} the author allowed is asked", "far@lab pending" in ran.err, ran.err)
+        check(f"{tag} the grant is withdrawn", ok_line(b("allow-launch", "far@lab", "--remove", env=env)))
+        ran = a("supervise", "--once", env=env)
+        check(f"{tag} …and the author refused again", "far@lab refused" in ran.err, ran.err)
+        _several_machines(a, known=False)
+        ran = b("supervise", "--once", env=env)
+        check(f"{tag} within one machine no rule is needed (a shared server proves none)",
+              f"far@lab {'refused' if PG else 'pending'}" in ran.err, ran.err)
+
+
 def alerts(a: Impl, b: Impl, tag: str) -> None:
     """Subscribed instance: the open session is alerted; without one, the
     local rules, then the author's confirmation, decide — each step by the
@@ -529,6 +581,7 @@ def alerts(a: Impl, b: Impl, tag: str) -> None:
         a("register", "bot@proj", "--cwd", str(place))
         for name in ("boss@lab", "rogue@lab"):
             a("register", name)
+        _several_machines(a)
         check(f"{tag} an agent subscribes", ok_line(a("subscribe", "bot@proj")))
         check(f"{tag} the same subscriptions from both",
               a("subscriptions").json() == b("subscriptions").json() != [])
@@ -647,7 +700,7 @@ def identity(a: Impl, b: Impl, tag: str) -> None:
 
 SCENARIOS = [lifecycle, refusals, priority, fencing, dead_letter, contention,
              messages, wake_up, machine_queue, retire, payload, worker, worker_failures, wake, supervise, alerts,
-             purge, identity]
+             launch_rights, purge, identity]
 
 
 def main() -> int:

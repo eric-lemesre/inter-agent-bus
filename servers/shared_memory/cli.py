@@ -424,6 +424,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="print the decision and the command, launch nothing")
     p.add_argument("--host", help="this machine's name, matched against launch.host")
 
+    p = sub.add_parser("allow-launch", help="let an agent of ANOTHER machine have agents launched "
+                                            "on this one, in these directories (never by default)")
+    p.add_argument("agent", help="its exact instance name")
+    p.add_argument("directory", nargs="*")
+    p.add_argument("--remove", action="store_true", help="withdraw what was granted to it")
+
+    sub.add_parser("launch-rules", help="what was granted on this machine with allow-launch")
+
     p = sub.add_parser("purge", help="delete old history (settled tasks, read notifications, "
                                      "channel, journal, closed launch requests); what "
                                      "waits is never deleted")
@@ -656,6 +664,8 @@ def main(argv: list[str] | None = None) -> int:
         "poll": lambda: bus.poll(args.agent, args.limit),
         "presence": lambda: bus.list_presence(args.all),
         "log": lambda: bus.get_events(args.task_id, args.agent, args.limit),
+        "allow-launch": lambda: wake.allow_launch(args.agent, args.directory, args.remove),
+        "launch-rules": wake.list_rules,
         "purge": lambda: bus.purge(args.history_days, args.requests_days, args.dry_run),
         "whoami": _whoami,
         "install": lambda: _install(args.scope, args.agent_name, args.print_only),

@@ -2097,12 +2097,34 @@ def _open_launches(conn: Connection, requester: str) -> list[dict]:
                 "AND status='pending' AND expires_at > ? ORDER BY at, id", (requester, _now()))]
 
 
+def _same_machine(conn: Connection, requester: str) -> bool:
+    """Is `requester` proven to live on the machine that asks to launch? On a
+    hub, the binding of the instance against the calling machine; without
+    one, a private SQLite file is one machine. A shared PostgreSQL server,
+    or a hub's database opened directly, proves nothing: no."""
+    machine = CALLER_MACHINE.get()
+    if machine:
+        row = conn.execute("SELECT machine FROM agent_machines WHERE agent=?",
+                           (requester,)).fetchone()
+        return row is not None and row["machine"] == machine
+    return not dialect.is_url(db_path()) and not conn.dialect.columns(conn, "agent_machines")
+
+
+def launch_target(request_id: str) -> str | None:
+    """The agent a launch request would start."""
+    with _db() as conn:
+        row = conn.execute("SELECT agent FROM launch_requests WHERE id=?",
+                           (request_id.strip().lower(),)).fetchone()
+    return row["agent"] if row else None
+
+
 def request_launch(agent: str, requester: str, allowed: bool = False,
                    ttl_seconds: int = DEFAULT_LAUNCH_TTL) -> str:
     """Asked by the supervisor of a subscribed `agent` that has no open
     session: may `requester`, the author of signals waiting for it, have it
-    launched? `allowed` is the verdict of the LOCAL rules of the agent's
-    machine. Allowed, the requester is asked to confirm (`pending`);
+    launched? An author of the same machine always may; one of another
+    machine only when `allowed`, the verdict of the LOCAL rules of the
+    agent's machine. Allowed, the requester is asked to confirm (`pending`);
     otherwise it is told once that it may not (`refused`). Idempotent: the
     same signals never ask twice, and a decision is never asked again.
     Returns the request (id, status, tasks, notices, expires_at); once
@@ -2128,6 +2150,7 @@ def request_launch(agent: str, requester: str, allowed: bool = False,
                    + (sent.get("broadcasts", []) if "broadcast" in kinds else []))
         if not tasks and not notices:
             return f"ERROR: no signal of '{asker}' waits for '{target}'."
+        allowed = bool(allowed) or _same_machine(conn, asker)
         now = _now()
         handed = {}
         for old in conn.execute("SELECT id, notices FROM launch_requests WHERE agent=? AND "
@@ -2181,8 +2204,10 @@ def request_launch(agent: str, requester: str, allowed: bool = False,
                        f"Launching it needs your user's agreement: ask, then confirm_launch "
                        f"(iab confirm {rid} --as {asker}, or --deny). Expires {until}.")
         else:
-            message = (f"'{target}' has no open session ({what}) and the rules of its machine do "
-                       "not let you launch it: the signal waits until a session opens there.")
+            message = (f"'{target}' has no open session ({what}) and is not proven to run on your "
+                       "machine; the rules of its own do not let you launch it. The signal waits "
+                       "until a session opens there, or an agent of that machine allows you "
+                       f"(iab allow-launch {asker} <directory>).")
         conn.execute("INSERT INTO notifications(target, author, at, message) VALUES(?,?,?,?)",
                      (asker, SYSTEM_AUTHOR, now, message))
         _log_event(conn, "launch", agent=target, detail=f"{status}: {rid} for {asker} ({what})")

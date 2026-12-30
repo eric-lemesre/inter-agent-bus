@@ -540,8 +540,9 @@ et Rust ensemble :
 - **Un seul veilleur** — `subscribe` / `unsubscribe`, table
   `subscriptions` ; `iab supervise` relit inscriptions, roster et règles à
   chaque tour. La consigne MCP devient « s'inscrire ».
-- **Trois barrières** — alerte de la session ouverte ; `launch_rules`
-  locales, fermées par défaut, noms exacts et chemins réels ; confirmation
+- **Trois barrières** — alerte de la session ouverte ; aucune règle sur un
+  même poste, mais jamais par défaut depuis un autre : un agent du poste
+  l'autorise sur place (`iab allow-launch`, noms exacts, chemins réels) ; confirmation
   à usage unique par l'émetteur, bornée aux signaux confirmés.
 - **Moindre privilège** — la base dit qui alerter et qui demande, jamais
   quoi exécuter ni qui en a le droit. Le moyeu rattache auteur, demande et

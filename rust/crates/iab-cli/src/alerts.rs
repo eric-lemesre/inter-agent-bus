@@ -5,14 +5,15 @@
 //! never on the bus.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use iab_core::identity::{derive_workspace, is_valid_name, realpath, split_name};
+use iab_core::identity::{data_dir, derive_workspace, is_valid_name, realpath, split_name};
 use iab_core::pytext;
 use iab_core::{Bus, DEFAULT_LAUNCH_TTL};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::child;
@@ -53,7 +54,7 @@ pub struct Subscription {
 
 /// Who (`from`, exact instance names) may have an agent launched in which
 /// directory trees (`in`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     from: Vec<String>,
@@ -65,7 +66,7 @@ pub struct Rule {
 pub struct Pass {
     /// The roster's entries.
     pub roster: Vec<Json>,
-    /// Its `launch_rules`, checked.
+    /// The checked rules: the roster's `launch_rules`, then the grants.
     pub rules: Vec<Rule>,
 }
 
@@ -103,6 +104,109 @@ pub fn read_rules(value: Option<&Json>) -> Result<Vec<Rule>, String> {
         rules.push(rule);
     }
     Ok(rules)
+}
+
+/// The rules granted on this machine: a local file, never the bus —
+/// writing it takes a process of this machine.
+fn granted_path() -> PathBuf {
+    std::env::var_os("IAB_LAUNCH_RULES")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| data_dir().join("launch_rules.json"), PathBuf::from)
+}
+
+/// What an agent of this machine granted with [`allow_launch`].
+pub fn granted_rules() -> Result<Vec<Rule>, String> {
+    let path = granted_path();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    serde_json::from_str::<Json>(&text)
+        .map_err(|error| error.to_string())
+        .and_then(|value| read_rules(Some(&value)))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The grants as `iab launch-rules` prints them.
+pub fn list_rules() -> Result<String, String> {
+    let rules = granted_rules().map_err(|error| format!("ERROR: {error}"))?;
+    pytext::dumps(&rules).map_err(|error| format!("ERROR: JSON: {error}"))
+}
+
+/// Let an agent of another machine have agents launched here, in these
+/// directory trees — or, with `remove`, no longer anywhere.
+pub fn allow_launch(agent: &str, folders: &[String], remove: bool) -> Result<String, String> {
+    let agent = pytext::fold(agent);
+    if !agent.contains('@') || !is_valid_name(&agent) {
+        return Err(format!(
+            "ERROR: '{agent}' is not an exact instance name harness@workspace (no pattern)."
+        ));
+    }
+    if folders.is_empty() != remove {
+        return Err("ERROR: name the directories to allow, or --remove alone.".to_owned());
+    }
+    let mut rules = granted_rules().map_err(|error| format!("ERROR: {error}"))?;
+    let done = if remove {
+        if !rules.iter().any(|rule| rule.from.contains(&agent)) {
+            return Err(format!("ERROR: nothing was granted to '{agent}' here."));
+        }
+        for rule in &mut rules {
+            rule.from.retain(|name| *name != agent);
+        }
+        rules.retain(|rule| !rule.from.is_empty());
+        format!("OK: what was granted to '{agent}' here is withdrawn.")
+    } else {
+        let mut places = Vec::with_capacity(folders.len());
+        for folder in folders {
+            let place = realpath(&expand_user(folder));
+            if !place.is_dir() || place.parent().is_none() {
+                return Err(format!(
+                    "ERROR: '{folder}' must be an existing directory other than the root."
+                ));
+            }
+            places.push(place.to_string_lossy().into_owned());
+        }
+        let index = rules
+            .iter()
+            .position(|rule| rule.from.len() == 1 && rule.from.contains(&agent));
+        let mut rule = index.map_or_else(
+            || Rule {
+                from: vec![agent.clone()],
+                within: Vec::new(),
+            },
+            |index| rules[index].clone(),
+        );
+        for place in places {
+            if !rule.within.contains(&place) {
+                rule.within.push(place);
+            }
+        }
+        let done = format!(
+            "OK: '{agent}' may ask for launches here, in: {}.",
+            rule.within.join(", ")
+        );
+        match index {
+            Some(index) => rules[index] = rule,
+            None => rules.push(rule),
+        }
+        done
+    };
+    let path = granted_path();
+    write_rules(&path, &rules).map_err(|error| format!("ERROR: cannot write {}: {error}", path.display()))?;
+    Ok(done)
+}
+
+/// A new file (owner-only) moved into place: never read half-written.
+fn write_rules(path: &Path, rules: &[Rule]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::Builder::new()
+        .prefix("launch_rules-")
+        .tempfile_in(dir)?;
+    writeln!(file, "{}", pytext::dumps_indented(&rules)?)?;
+    file.persist(path)?;
+    Ok(())
 }
 
 /// May `requester` have an agent launched in `cwd` (a real path)? Real
@@ -353,7 +457,7 @@ fn decide(
                 let verdict = if rule_allows(&pass.rules, author, &cwd) {
                     "asked to confirm"
                 } else {
-                    "not allowed"
+                    "asked to confirm if on this machine, else refused"
                 };
                 format!("{name}: {verdict}")
             })
@@ -398,7 +502,8 @@ fn decide(
         }
         let request: Request =
             serde_json::from_str(&reply).map_err(|error| format!("ERROR: JSON: {error}"))?;
-        if request.status == "approved" && allowed {
+        // Never answered to an author who is not allowed.
+        if request.status == "approved" {
             return launch_confirmed(bus, agent, &spec, &command, &shown, &request);
         }
         waiting.push(format!("{author} {} ({})", request.status, request.id));

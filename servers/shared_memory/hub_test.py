@@ -878,6 +878,15 @@ with tempfile.TemporaryDirectory() as tmp:
     r = bus.request_launch("asleep@gamma", "asker@alpha", True)
     check("a requester bound on first use only gets no launch",
           r.startswith("ERROR") and "iab bind asker@alpha" in r, r)
+    r = bus.request_launch("asleep@gamma", "asker@alpha", False)
+    check("an agent of another machine is refused by default", '"refused"' in r, r)
+    bus.register_agent("near@gamma", "alerts")
+    bus.push_task("asleep@gamma", "alert-3", "x", author="near@gamma")
+    near = json.loads(bus.request_launch("asleep@gamma", "near@gamma", False))
+    check("an agent of the same machine needs no rule nor admin binding",
+          near["status"] == "pending", near)
+    r = bus.confirm_launch(near["id"], "near@gamma")
+    check("…and confirms", r.startswith("OK"), r)
     os.environ["IAB_MACHINE_DIR"] = alpha_dir
     admin.call("bind", {"agent": "asker@alpha", "machine": "alpha"})
     os.environ["IAB_MACHINE_DIR"] = str(gamma_dir)
@@ -893,6 +902,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.environ["IAB_MACHINE_DIR"] = str(gamma_dir)
     check("the agent's machine spends it", bus.use_launch(asked["id"], "asleep@gamma") == "OK")
     store.cancel_task("alert-1")
+    store.cancel_task("alert-3")
 
     try:
         authz.Authz({"accepts_from": {"kimi@*": "machine:alpha"}})

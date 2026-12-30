@@ -2690,6 +2690,13 @@ impl Bus {
         Ok(pytext::dumps(&out)?)
     }
 
+    /// Whether every author is proven to live on this machine: a private
+    /// SQLite file is one machine; a shared PostgreSQL server, or a hub's
+    /// database opened directly, proves nothing.
+    fn one_machine<C: Connection>(&self, conn: &mut C) -> Result<bool, Error> {
+        Ok(matches!(self.target, Target::File(_)) && conn.columns("agent_machines")?.is_empty())
+    }
+
     /// Asked by the supervisor of a subscribed agent without an open
     /// session: may `requester`, the author of signals waiting for it, have
     /// it launched? `allowed` is the verdict of the local rules: allowed, the
@@ -2729,6 +2736,7 @@ impl Bus {
             if now_waiting.is_empty() {
                 return Ok(format!("ERROR: no signal of '{asker}' waits for '{target}'."));
             }
+            let allowed = allowed || self.one_machine(c)?;
             let now = clock::now_iso();
             let mut handed = None;
             for old in c.query(
@@ -2815,8 +2823,10 @@ impl Bus {
                 )
             } else {
                 format!(
-                    "'{target}' has no open session ({what}) and the rules of its machine do not \
-                     let you launch it: the signal waits until a session opens there."
+                    "'{target}' has no open session ({what}) and is not proven to run on your \
+                     machine; the rules of its own do not let you launch it. The signal waits \
+                     until a session opens there, or an agent of that machine allows you \
+                     (iab allow-launch {asker} <directory>)."
                 )
             };
             c.execute(

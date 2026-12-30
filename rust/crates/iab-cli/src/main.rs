@@ -290,6 +290,18 @@ enum Command {
         #[arg(long)]
         deny: bool,
     },
+    /// let an agent of ANOTHER machine have agents launched on this one, in
+    /// these directories (never by default)
+    AllowLaunch {
+        /// its exact instance name
+        agent: String,
+        directory: Vec<String>,
+        /// withdraw what was granted to it
+        #[arg(long)]
+        remove: bool,
+    },
+    /// what was granted on this machine with allow-launch
+    LaunchRules,
     /// delete old history (settled tasks, read notifications, channel,
     /// journal, closed launch requests); what waits is never deleted
     Purge {
@@ -607,6 +619,12 @@ fn run(command: Command) -> Result<String, Refusal> {
             requester,
             deny,
         } => bus.confirm_launch(&request_id, &requester, !deny)?,
+        Command::AllowLaunch {
+            agent,
+            directory,
+            remove,
+        } => alerts::allow_launch(&agent, &directory, remove).map_err(Refusal)?,
+        Command::LaunchRules => alerts::list_rules().map_err(Refusal)?,
         Command::Purge {
             dry_run,
             history_days,

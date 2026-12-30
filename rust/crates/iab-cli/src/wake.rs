@@ -45,7 +45,7 @@ Strict procedure, in order, nothing else:
    {iab} publish {agent} <task_id> --attempt <N> - < /path/to/file
 5. Answer briefly what became of each task and stop.
 
-Forbidden: any other task, reading your mailbox (poll), any change outside {cwd}, confirming a launch request, asking a question.
+Forbidden: any other task, reading your mailbox (poll), any change outside {cwd}, confirming a launch request, allowing another machine to launch (allow-launch), asking a question.
 ";
 
 const DEFAULT_PROMPT: &str =
@@ -183,10 +183,9 @@ fn load_roster() -> Result<(Vec<Json>, Option<Json>), String> {
 /// Roster and rules, read together at every pass.
 fn load_pass() -> Result<Pass, String> {
     let (roster, rules) = load_roster()?;
-    Ok(Pass {
-        roster,
-        rules: alerts::read_rules(rules.as_ref())?,
-    })
+    let mut rules = alerts::read_rules(rules.as_ref())?;
+    rules.extend(alerts::granted_rules()?);
+    Ok(Pass { roster, rules })
 }
 
 /// The `launch` block of an instance: its own entry first, then its

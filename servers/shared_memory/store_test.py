@@ -1696,6 +1696,11 @@ with tempfile.TemporaryDirectory() as tmp:
     def requests(agent):
         return json.loads(store.pending_signals(agent))["launch_requests"]
 
+    # A database that knows machines and is opened directly (a hub's) proves
+    # nothing about an author: everybody needs a rule, on both engines.
+    os.environ["IAB_LAUNCH_RULES"] = str(Path(tmp) / "granted" / "rules.json")
+    with store._db() as conn, store._write(conn):
+        conn.execute("CREATE TABLE agent_machines(agent TEXT PRIMARY KEY, machine TEXT NOT NULL)")
     check("nothing waits: nothing is run", decide() == "NO_SIGNAL")
     state.write_text("0")
     store.push_task("bot@proj", "al-1", "x", author="boss@lab")
@@ -1838,6 +1843,36 @@ with tempfile.TemporaryDirectory() as tmp:
     check("…but a rule names it exactly: the new name is refused", "chief@lab refused" in r, r)
     for task in ("al-5", "al-6", "al-7"):
         store.cancel_task(task)
+    store.push_task("bot@proj", "al-8", "x", author="rogue@lab")
+    check("another machine's agent launches nothing by default", "rogue@lab refused" in decide(rules=[]))
+    check("a grant refuses a pattern, a missing directory, the root and no directory",
+          all(wake.allow_launch(*a).startswith("ERROR") for a in (
+              ("*@lab", [str(base)]), ("rogue@lab", [str(base / "none")]),
+              ("rogue@lab", [Path(base.anchor).as_posix()]), ("rogue@lab", [])))
+          and wake.granted_rules() == [])
+    r = wake.allow_launch("rogue@lab", [str(base / "proj")])
+    wake.allow_launch("rogue@lab", [str(base / "proj")])
+    check("an agent of the machine allows it, once",
+          r.startswith("OK") and wake.granted_rules()
+          == [{"from": ["rogue@lab"], "in": [str(base / "proj")]}], r)
+    out = supervised([])
+    check("…which the supervisor reads: the author is asked", len(requests("rogue@lab")) == 1, out.stderr)
+    check("…and withdraws it", wake.allow_launch("rogue@lab", [], True).startswith("OK")
+          and wake.granted_rules() == [] and "rogue@lab refused" in decide(rules=wake.granted_rules()))
+    Path(os.environ["IAB_LAUNCH_RULES"]).write_text('[{"from": ["*"], "in": ["/"]}]', encoding="utf-8")
+    out = supervised([])
+    check("a malformed grant stops the pass", out.returncode == 1 and "rules.json" in out.stderr, out.stderr)
+    check("…and is not overwritten", wake.allow_launch("rogue@lab", [str(base)]).startswith("ERROR"))
+    os.unlink(os.environ["IAB_LAUNCH_RULES"])
+    with store._db() as conn, store._write(conn):
+        conn.execute("DROP TABLE agent_machines")
+    r = decide(rules=[])
+    if PG:
+        check("a shared server proves no machine: a rule is needed", "rogue@lab refused" in r, r)
+    else:
+        check("on one machine, any author is asked, without a rule", "rogue@lab pending" in r, r)
+    store.cancel_task("al-8")
+    del os.environ["IAB_LAUNCH_RULES"]
     check("an unsubscribed agent is no longer listed",
           store.unsubscribe("bot@proj").startswith("OK") and store.list_subscriptions() == "[]"
           and store.unsubscribe("bot@proj").startswith("ERROR"))

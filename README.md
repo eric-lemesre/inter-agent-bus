@@ -205,12 +205,17 @@ close the gap, all clients of the bus:
      (handed over), 3 (no open session) or anything else (failure: nothing
      is launched). A signal is told once, then again after
      `repeat_seconds` (3600).
-  2. **No session: the local rule.** `launch_rules` say **who** (`from`,
-     exact names, no pattern) may have an agent launched **in which
-     directories** (`in`, real paths, symbolic links resolved). No rule, no
-     launch; a malformed rule closes them all. An author without the right
-     is told once, and the signal waits until a session opens.
-  3. **The allowed author confirms.** It receives a request and answers
+  2. **No session: which machine does the author live on?** On the same
+     machine, no rule: any of its agents may ask. From another machine,
+     **never by default**: an agent of the machine that would launch must
+     first allow it, there, by exact name and directory —
+     `iab allow-launch claude@homelab ~/Dev/git/GIS` (`--remove` withdraws
+     it, `iab launch-rules` lists). The grant is a local file, which no
+     other machine can write (`IAB_LAUNCH_RULES`; the roster's
+     `launch_rules` add to it, same format). Real paths; a malformed rule
+     closes them all. An author refused is told once, and the signal waits
+     until a session opens.
+  3. **The author confirms**, wherever it lives. It receives a request and answers
      with `iab confirm <id> --as <agent>` (or `--deny`), MCP tool
      `confirm_launch`. The approval serves once, for those signals only,
      before it expires (`confirm_seconds`, one day); the rule is read again
@@ -219,9 +224,6 @@ close the gap, all clients of the bus:
 
   ```json
   {
-    "launch_rules": [
-      {"from": ["claude@homelab"], "in": ["~/Dev/git/GIS"]}
-    ],
     "agents": [
       {"name": "claude", "launch": {
         "host": "yggdrasil",
@@ -242,13 +244,15 @@ close the gap, all clients of the bus:
   what becomes of a task, an old one included: do it, or refuse it with a
   reason (`iab decline`).
 
-  **The confirmation must be a person's.** The bus knows which instance
-  confirms, not whether its user was asked. Enforce it in the client; for
+  **Confirmation and grant must be a person's.** The bus knows which
+  instance confirms, not whether its user was asked. Enforce it in the client; for
   Claude Code, in `~/.claude/settings.json`:
 
   ```json
   {"permissions": {"ask": ["mcp__inter-agent-bus__confirm_launch",
-                           "Bash(iab confirm:*)", "Bash(*/iab confirm:*)"]}}
+                           "Bash(iab confirm:*)", "Bash(*/iab confirm:*)",
+                           "Bash(iab allow-launch:*)",
+                           "Bash(*/iab allow-launch:*)"]}}
   ```
 
 - **A session no supervisor can reach** wakes itself: `wait_signal(agent,
@@ -386,6 +390,8 @@ iab subscribe <agent> [--on KINDS]      iab unsubscribe <agent>
 iab subscriptions                       iab confirm <id> --as <agent> [--deny]
 iab supervise [--interval S] [--once] [--dry-run]
 iab purge [--dry-run] [--history-days N] [--requests-days N]
+iab allow-launch <agent> <dir>… | <agent> --remove
+iab launch-rules
 ```
 
 `iab watch` is the supervisor primitive (systemd user timer, cron, or a
@@ -482,6 +488,8 @@ cross-reviewing with another agent (router rule).
   (default: `workspaces.json` in the data directory).
 - `IAB_MODEL` — model carrying the session, echoed on the bus until the
   agent declares one itself (`iab worker --model`).
+- `IAB_LAUNCH_RULES` — path of the launches allowed to agents of other
+  machines (default: `launch_rules.json` in the data directory).
 - `IAB_WATCH_AUTO`, `IAB_WATCH_INTERVAL`, `IAB_MACHINE` — the wake-up
   instructions of the MCP server (see *Wake-up*).
 
