@@ -320,6 +320,18 @@ Every pairing and revocation is journaled and announced on the channel
 (topic `machines`, author `bus`). A machine offline for more than 30
 days must pair again.
 
+The hub's own machine cannot: paired again with its file key, it would
+no longer be admin. When its certificate has expired, run on the hub, as
+the hub's user (with its `IAB_HUB_HOME` and `IAB_MACHINE_DIR`, if set):
+
+```sh
+iab hub readmit
+```
+
+Same key, same role, a fresh certificate that a running hub accepts at
+once. A revoked machine is refused. Never revoke that machine to repair
+it. A daily `iab ping` keeps the certificate of an idle machine renewed.
+
 ## Authorization
 
 Every request comes from an authenticated machine, which lets the hub

@@ -144,6 +144,10 @@ def _hub(args) -> int:
                        args.db, args.port)
         print(out)
         return 1 if out.startswith("ERROR") else 0
+    if args.hub_command == "readmit":
+        out = hub.readmit(Path(args.home) if args.home else None)
+        print(out)
+        return 1 if out.startswith("ERROR") else 0
     if args.hub_command == "import":
         out = hub.import_bus(args.source, args.bind, args.dry_run,
                              Path(args.home) if args.home else None)
@@ -513,6 +517,10 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("--pair-listen", metavar="HOST:PORT|off",
                    help="pairing listener (default: same host, the pair port of hub.json; "
                         "'off' to close pairing)")
+    h = hub_sub.add_parser("readmit", help="on the hub: a fresh certificate for the local "
+                                           "machine when its own has expired (same key, "
+                                           "same role)")
+    h.add_argument("--home", help="hub directory (default: IAB_HUB_HOME or <data dir>/hub)")
     h = hub_sub.add_parser("import", help="bring an existing local bus (agents, queues, "
                                           "results, channel, journal) into the hub's database")
     h.add_argument("source", help="the local bus file (see `iab whoami` on its machine)")

@@ -49,7 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 try:  # installed package (`iab` maps to this directory)
-    from . import authz, pairing, pki, registry, remote, store
+    from . import authz, pairing, pki, registry, remote, store, tpmtls
     from .access import OPERATIONS
 except ImportError:  # bare script usage
     import authz
@@ -58,6 +58,7 @@ except ImportError:  # bare script usage
     import registry
     import remote
     import store
+    import tpmtls
     from access import OPERATIONS
 
 DEFAULT_HOST = "0.0.0.0"
@@ -186,6 +187,51 @@ def init(names: list[str], machine: str, home: Path | None = None,
         os.chmod(remote.machine_dir(), 0o700)
     return (f"OK: hub created in {home}; machine '{machine}' paired as admin.\n"
             f"Start it with `iab hub serve`, then point clients at it: IAB_HUB={url}")
+
+
+def readmit(home: Path | None = None) -> str:
+    """Give this machine, paired with the hub it hosts, a fresh certificate
+    when its own has expired: renewal needs a valid one, and pairing again
+    would cost a file key its admin role. Run on the hub: local access to
+    its home is the authority, as for init. Nothing else changes — same
+    key, same name, same role — and a revoked machine stays revoked. A
+    running hub accepts the certificate at once."""
+    home = home or hub_home()
+    paths, creds = _paths(home), remote.credentials()
+    try:
+        config = load_config(home)
+        ca_cert = pki.load_cert(paths["ca"])
+        cert = pki.load_cert(creds["cert"])
+        if not tpmtls.is_tpm_key(creds["key"]) and not pki.same_key(
+                pki.load_key(creds["key"]).public_key(), cert.public_key()):
+            return f"ERROR: the key and the certificate in {creds['dir']} do not match."
+    except (OSError, ValueError, RuntimeError) as exc:
+        return f"ERROR: {exc}"
+    if not pki.signed_by(cert, ca_cert):
+        return (f"ERROR: the certificate in {creds['dir']} was not issued by the hub in "
+                f"{home} — check IAB_MACHINE_DIR and --home.")
+    _use_database(config)
+    name, presented = pki.common_name(cert), pki.cert_sha256(pki.cert_der(cert))
+    machine = registry.get(name)
+    if (machine or {}).get("status") != "active":
+        return f"ERROR: machine '{name}' is not active on this hub — it must pair again."
+    if presented not in (machine["fingerprint"], machine["prev_fingerprint"]):
+        return (f"ERROR: the certificate in {creds['dir']} is not the one the hub knows for "
+                f"'{name}'.")
+    if not pki.needs_renewal(cert, 0):
+        return (f"OK: certificate of '{name}' valid until {pki.not_after(cert).isoformat()} — "
+                "nothing to readmit (`iab renew --force` renews it).")
+    fresh = pki.machine_cert(pki.load_key(paths["ca_key"]), ca_cert, cert.public_key(), name)
+    expires = pki.not_after(fresh).isoformat()
+    # The registry first: should the file not be written, the expired
+    # certificate stays known as the previous one and readmit runs again.
+    done = registry.renew(name, pki.cert_sha256(pki.cert_der(fresh)),
+                          format(fresh.serial_number, "x"), expires, presented=presented)
+    if done.startswith("ERROR"):
+        return done
+    remote._replace_file(creds["cert"], pki.cert_pem(fresh))
+    remote.write_info(creds["dir"], {**remote.machine_info(), "expires_at": expires})
+    return f"OK: machine '{name}' readmitted as {machine['role']} until {expires}."
 
 
 def import_bus(source: str, bind: str | None = None, dry_run: bool = False,

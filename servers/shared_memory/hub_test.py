@@ -942,6 +942,58 @@ with tempfile.TemporaryDirectory() as tmp:
     server.rate, server.burst = hub.RATE_PER_SECOND, hub.RATE_BURST
     server._buckets.clear()
 
+    # The hub's own machine, its certificate expired: readmitted on the hub.
+    alpha = tmp / "machine-alpha"
+    good, kept_key = (alpha / "machine.pem").read_bytes(), (alpha / "machine.key").read_bytes()
+    r = hub.readmit(home)
+    check("a valid certificate is left alone",
+          r.startswith("OK") and "nothing to readmit" in r
+          and (alpha / "machine.pem").read_bytes() == good, r)
+
+    def expire(name: str) -> None:
+        old = pki.machine_cert(pki.load_key(home / "ca.key"), pki.load_cert(home / "ca.pem"),
+                               pki.load_cert_bytes(good).public_key(), name, days=-1 / 1440)
+        (alpha / "machine.pem").write_bytes(pki.cert_pem(old))
+        with closing(registry._connect()) as conn, store._write(conn):
+            conn.execute("UPDATE machines SET fingerprint=?, prev_fingerprint='' WHERE name=?",
+                         (pki.cert_sha256(pki.cert_der(old)), name))
+
+    before = registry.get("alpha")
+    expire("alpha")
+    r = bus.list_presence()
+    check("an expired certificate is refused by the hub", r.startswith("ERROR"), r)
+    r = hub.readmit(home)
+    after = registry.get("alpha")
+    check("an expired machine is readmitted, same role and same key",
+          r.startswith("OK") and after["role"] == before["role"] == "admin"
+          and after["key_kind"] == before["key_kind"]
+          and (alpha / "machine.key").read_bytes() == kept_key, r)
+    check("a running hub accepts the readmitted machine at once",
+          bus.list_presence().startswith("["))
+    fresh = (alpha / "machine.pem").read_bytes()
+    with closing(registry._connect()) as conn, store._write(conn):
+        conn.execute("UPDATE machines SET status='revoked' WHERE name='alpha'")
+    expire("alpha")
+    r = hub.readmit(home)
+    check("a revoked machine is not readmitted", r.startswith("ERROR") and "not active" in r, r)
+    with closing(registry._connect()) as conn, store._write(conn):
+        conn.execute("UPDATE machines SET status='active', fingerprint='other' "
+                     "WHERE name='alpha'")
+    r = hub.readmit(home)
+    check("a certificate the hub no longer knows is not readmitted",
+          r.startswith("ERROR") and "not the one" in r, r)
+    foreign = pki.machine_cert(fake_ca_key, fake_ca, pki.load_cert_bytes(good).public_key(),
+                               "alpha", days=-1 / 1440)
+    (alpha / "machine.pem").write_bytes(pki.cert_pem(foreign))
+    r = hub.readmit(home)
+    check("a certificate of another authority is not readmitted",
+          r.startswith("ERROR") and "not issued by" in r, r)
+    (alpha / "machine.pem").write_bytes(fresh)
+    with closing(registry._connect()) as conn, store._write(conn):
+        conn.execute("UPDATE machines SET fingerprint=? WHERE name='alpha'",
+                     (pki.cert_sha256(pki.cert_der(pki.load_cert_bytes(fresh))),))
+    check("the readmitted machine works again", bus.list_presence().startswith("["))
+
     # A machine that never paired, and a hub that is down.
     os.environ["IAB_MACHINE_DIR"] = str(tmp / "nowhere")
     r = bus.list_presence()
