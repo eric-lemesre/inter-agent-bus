@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import random
 import socket
 import subprocess
 import sys
@@ -76,10 +77,20 @@ def scenario(tmp: Path, where: str) -> None:
     assert [e["event"] for e in json.loads(out)] == ["push", "claim", "publish"], out
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def free_ports() -> int:
+    """A free port whose next one is free too: the hub also opens its
+    pairing listener, on port + 1. Taken below the ephemeral ranges
+    (Linux from 32768, Windows and macOS from 49152), so that no outgoing
+    connection grabs one of them before the hub starts."""
+    for port in random.sample(range(20000, 32000, 2), 200):
+        try:
+            with socket.socket() as bus, socket.socket() as pairing:
+                bus.bind(("127.0.0.1", port))
+                pairing.bind(("127.0.0.1", port + 1))
+                return port
+        except OSError:
+            continue
+    raise SystemExit("FAIL: no two consecutive free ports on the loopback interface")
 
 
 base = {k: v for k, v in os.environ.items()
@@ -94,14 +105,15 @@ if importlib.util.find_spec("cryptography") is None:
     print("smoke: hub scenario skipped — the [hub] extra (cryptography) is not installed.")
 else:
     with tempfile.TemporaryDirectory() as tmp:
-        port = free_port()
+        port = free_ports()
         env = {**base, "IAB_HUB_HOME": str(Path(tmp) / "hub"),
                "IAB_MACHINE_DIR": str(Path(tmp) / "machine")}
         run("create a hub on the loopback interface",
             ["hub", "init", "--name", "127.0.0.1", "--machine", "smoke", "--port", str(port)])
-        hub_proc = subprocess.Popen(CLI + ["hub", "serve", "--listen", f"127.0.0.1:{port}"],
-                                    env=env, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL)
+        hub_log = Path(tmp) / "hub.log"
+        with hub_log.open("wb") as log:
+            hub_proc = subprocess.Popen(CLI + ["hub", "serve", "--listen", f"127.0.0.1:{port}"],
+                                        env=env, stdout=subprocess.DEVNULL, stderr=log)
         try:
             env["IAB_HUB"] = f"https://127.0.0.1:{port}"
             # A slow runner (Windows) may take seconds to start the hub:
@@ -111,8 +123,12 @@ else:
                 ping = subprocess.run(CLI + ["whoami"], env=env, capture_output=True, text=True, encoding="utf-8")
                 if '"db_source": "hub"' in ping.stdout and '"error"' not in ping.stdout:
                     break
-                if time.monotonic() > deadline or hub_proc.poll() is not None:
-                    print(f"FAIL: the hub did not answer within 60 s ({ping.stdout.strip()[:200]})")
+                stopped = hub_proc.poll()
+                if time.monotonic() > deadline or stopped is not None:
+                    why = ("did not answer within 60 s" if stopped is None
+                           else f"stopped at startup, status {stopped}")
+                    print(f"FAIL: the hub {why} ({ping.stdout.strip()[:200]})\n"
+                          + hub_log.read_text(encoding="utf-8", errors="replace")[-2000:])
                     sys.exit(1)
                 time.sleep(0.2)
             scenario(Path(tmp), "through the hub")
