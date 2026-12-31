@@ -169,6 +169,16 @@ SCRIPT: list[tuple[str, dict]] = [
 ]
 
 
+def _untitled(schema, names: bool = False):
+    """A JSON schema without its `title` annotations: SDK 2.1 derives
+    them from the names, 2.4 no longer writes them — they say nothing of
+    what a tool accepts. `names`: the keys are property names."""
+    if isinstance(schema, dict):
+        return {k: _untitled(v, k == "properties" and not names) for k, v in schema.items()
+                if names or k != "title"}
+    return [_untitled(v) for v in schema] if isinstance(schema, list) else schema
+
+
 async def interface(reference: Server, server: Server, tag: str) -> None:
     ref = {t.name: t for t in (await reference.session.list_tools()).tools}
     got = {t.name: t for t in (await server.session.list_tools()).tools}
@@ -176,8 +186,8 @@ async def interface(reference: Server, server: Server, tag: str) -> None:
           f"missing {sorted(set(ref) - set(got))}, extra {sorted(set(got) - set(ref))}")
     for name in sorted(set(ref) & set(got)):
         for field in ("description", "inputSchema", "outputSchema"):
-            a = ref[name].model_dump(by_alias=True).get(field)
-            b = got[name].model_dump(by_alias=True).get(field)
+            a = _untitled(ref[name].model_dump(by_alias=True).get(field))
+            b = _untitled(got[name].model_dump(by_alias=True).get(field))
             check(f"{tag} {name}: same {field}", a == b, f"{json.dumps(b)[:300]}")
     check(f"{tag} server named InterAgentBus", server.init.server_info.name == "InterAgentBus")
 
