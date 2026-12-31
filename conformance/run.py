@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,6 +46,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "servers" / "shared_memory"))
+import dialect  # noqa: E402  (to age rows: no command does)
 from testdb import PG, fresh_db  # noqa: E402  (engine under test)
 
 PYTHON_IMPL = [sys.executable, str(ROOT / "servers" / "shared_memory" / "cli.py")]
@@ -83,6 +85,7 @@ class Impl:
                if not k.startswith(("IAB_", "ORCHESTRATOR_"))
                and k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
         env["IAB_DB"] = self.db
+        env["IAB_LAUNCH_RULES"] = str(self.cwd / "no-rules.json")  # never the operator's
         env.update(extra or {})
         return env
 
@@ -503,6 +506,175 @@ def supervise(a: Impl, b: Impl, tag: str) -> None:
         check(f"{tag} the launch is journaled", len(starts) == 1, str(starts))
 
 
+def _several_machines(impl: Impl, known: bool = True) -> None:
+    """Make the database one that knows machines (a hub's, opened directly):
+    no author is then proven to be of this machine."""
+    with closing(dialect.for_target(impl.db if PG else Path(impl.db)).connect()) as conn, \
+            conn.dialect.write(conn):
+        conn.execute("CREATE TABLE agent_machines(agent TEXT PRIMARY KEY, machine TEXT NOT NULL)"
+                     if known else "DROP TABLE agent_machines")
+
+
+def launch_rights(a: Impl, b: Impl, tag: str) -> None:
+    """Across machines nobody launches until an agent of the machine allows
+    it; within one machine no rule is needed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(os.path.realpath(tmp))
+        place = tmp / "proj"
+        (place / ".git").mkdir(parents=True)
+        roster = tmp / "roster.json"
+        roster.write_text(json.dumps({"agents": [{"name": "bot", "launch": {
+            "command": _writer(tmp / "prompt"),
+            "alert": {"command": [sys.executable, "-c", "raise SystemExit(3)"]}}}]}), encoding="utf-8")
+        env = {"IAB_ROSTER": str(roster), "IAB_LAUNCH_RULES": str(tmp / "sub" / "rules.json")}
+        a("register", "bot@proj", "--cwd", str(place))
+        a("register", "far@lab")
+        a("subscribe", "bot@proj")
+        a("push", "bot@proj", "t1", "x", "--from", "far@lab")
+        _several_machines(a)
+        ran = a("supervise", "--once", env=env)
+        check(f"{tag} refused by default", "far@lab refused" in ran.err, ran.err)
+        for args in (["*@lab", str(place)], ["far@lab", str(tmp / "none")], ["far@lab"],
+                     ["far@lab", "/"], ["far@lab", "--remove"]):
+            out = [impl("allow-launch", *args, env=env) for impl in (a, b)]
+            check(f"{tag} allow-launch {args[0]} {len(args)} is refused alike",
+                  refused(out[0]) and out[0].out == out[1].out, str(out))
+        check(f"{tag} an agent of the machine allows it",
+              ok_line(a("allow-launch", "far@lab", str(place), env=env)))
+        out = [impl("allow-launch", "far@lab", str(place), env=env).out for impl in (a, b)]
+        check(f"{tag} allowing twice changes nothing, same answer", out[0] == out[1], str(out))
+        rules = [impl("launch-rules", env=env).out for impl in (a, b)]
+        check(f"{tag} both list the same grant", rules[0] == rules[1]
+              and json.loads(rules[0]) == [{"from": ["far@lab"], "in": [str(place)]}], str(rules))
+        ran = b("supervise", "--once", env=env)
+        check(f"{tag} the author allowed is asked", "far@lab pending" in ran.err, ran.err)
+        check(f"{tag} the grant is withdrawn", ok_line(b("allow-launch", "far@lab", "--remove", env=env)))
+        ran = a("supervise", "--once", env=env)
+        check(f"{tag} …and the author refused again", "far@lab refused" in ran.err, ran.err)
+        _several_machines(a, known=False)
+        ran = b("supervise", "--once", env=env)
+        check(f"{tag} within one machine no rule is needed (a shared server proves none)",
+              f"far@lab {'refused' if PG else 'pending'}" in ran.err, ran.err)
+
+
+def alerts(a: Impl, b: Impl, tag: str) -> None:
+    """Subscribed instance: the open session is alerted; without one, the
+    local rules, then the author's confirmation, decide — each step by the
+    other implementation."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(os.path.realpath(tmp))
+        place, told, prompt, state = tmp / "proj", tmp / "told", tmp / "prompt", tmp / "session"
+        (place / ".git").mkdir(parents=True)
+        told_by = ("import sys, pathlib; code = int(pathlib.Path(sys.argv[2]).read_text()); "
+                   "text = sys.stdin.buffer.read(); "
+                   "code or pathlib.Path(sys.argv[1]).write_bytes(text); sys.exit(code)")
+        entry = {"name": "bot", "launch": {
+            "command": _writer(prompt), "prompt": "{agent} {task_ids} {requester} {signals}",
+            "alert": {"command": [sys.executable, "-c", told_by, str(told), str(state), "{agent}"]}}}
+
+        def supervised(impl: Impl, rules: list[dict]) -> Run:
+            roster = tmp / "rules.json"
+            roster.write_text(json.dumps({"agents": [entry], "launch_rules": rules}), encoding="utf-8")
+            return impl("supervise", "--once", env={"IAB_ROSTER": str(roster)})
+
+        rules = [{"from": ["boss@lab"], "in": [str(place)]}]
+        a("register", "bot@proj", "--cwd", str(place))
+        for name in ("boss@lab", "rogue@lab"):
+            a("register", name)
+        _several_machines(a)
+        check(f"{tag} an agent subscribes", ok_line(a("subscribe", "bot@proj")))
+        check(f"{tag} the same subscriptions from both",
+              a("subscriptions").json() == b("subscriptions").json() != [])
+        bad = [impl("subscribe", "bot@proj", "--on", "mail") for impl in (a, b)]
+        check(f"{tag} an unknown kind is refused identically",
+              all(refused(r) for r in bad) and bad[0].out == bad[1].out, str([r.out for r in bad]))
+        a("push", "bot@proj", "t1", "x", "--from", "boss@lab")
+        b("push", "bot@proj", "t2", "x", "--from", "rogue@lab")
+        seen = [impl("signals", "bot@proj").json() for impl in (a, b)]
+        check(f"{tag} the signals name their authors, identically",
+              seen[0] == seen[1] and seen[0]["senders"]["boss@lab"]["tasks"] == ["t1"], str(seen))
+        state.write_text("0")
+        ran = b("supervise", "--once", env=_roster(tmp, [entry]))
+        check(f"{tag} an open session is alerted, nothing is launched",
+              "bot@proj: ALERTED" in ran.err and '"t1"' in told.read_text(encoding="utf-8")
+              and not prompt.exists(), ran.err)
+        state.write_text("3")
+        ran = supervised(a, rules)
+        check(f"{tag} no session: the allowed author is asked, the other refused",
+              "boss@lab pending" in ran.err and "rogue@lab refused" in ran.err
+              and not prompt.exists(), ran.err)
+        ran = supervised(b, rules)
+        asked = b("signals", "boss@lab").json()
+        check(f"{tag} the other supervisor does not ask again",
+              asked["notifications"] == 1 and len(asked["launch_requests"]) == 1
+              and "boss@lab pending" in ran.err, str(asked) + ran.err)
+        rid = asked["launch_requests"][0]["id"]
+        check(f"{tag} nobody else confirms", refused(b("confirm", rid, "--as", "rogue@lab")))
+        check(f"{tag} the author confirms", ok_line(b("confirm", rid, "--as", "boss@lab")))
+        stopped = supervised(b, [{"from": ["*@lab"], "in": [str(place)]}])
+        check(f"{tag} a rule holding a pattern stops the pass",
+              stopped.rc == 1 and "launch_rules[1]" in stopped.err and not prompt.exists(), stopped.err)
+        ran = supervised(a, rules)
+        check(f"{tag} the confirmed launch runs, for the confirmed task only",
+              "bot@proj: OK: worker finished" in ran.err and prompt.read_text(encoding="utf-8")
+              == 'bot@proj t1 boss@lab {"tasks": ["t1"], "messages": []}', ran.err)
+        prompt.unlink()
+        ran = supervised(b, rules)
+        check(f"{tag} the approval served once", "boss@lab pending" in ran.err and not prompt.exists(),
+              ran.err)
+        for task in ("t1", "t2"):
+            a("cancel", task)
+        a("notify", "rogue@lab", "bot@proj", "not confirmed", "--wake")
+        b("notify", "boss@lab", "bot@proj", "une question — ✓", "--wake")
+        supervised(a, rules)
+        a("confirm", b("signals", "boss@lab").json()["launch_requests"][0]["id"], "--as", "boss@lab")
+        ran = supervised(b, rules)
+        text = prompt.read_text(encoding="utf-8")
+        check(f"{tag} the launched agent gets the confirmed message, not the others",
+              "une question — ✓" in text and "not confirmed" not in text, text + ran.err)
+        prompt.unlink()
+        ran = supervised(a, rules)
+        check(f"{tag} a message handed over asks nothing more",
+              "boss@lab delivered" in ran.err and not prompt.exists(), ran.err)
+        check(f"{tag} an agent unsubscribes",
+              ok_line(b("unsubscribe", "bot@proj")) and a("subscriptions").json() == [])
+
+
+def purge(a: Impl, b: Impl, tag: str) -> None:
+    """Old history goes, what waits stays: one counts, the other deletes."""
+    a("register", "alpha@conf")
+    a("register", "beta@conf")
+    for task in ("done", "waits"):
+        a("push", "alpha@conf", task, "x", "--no-notify")
+    a("claim", "alpha@conf", "--task-id", "done")
+    a("publish", "alpha@conf", "done", "r")
+    a("notify", "beta@conf", "alpha@conf", "read")
+    a("poll", "alpha@conf")
+    a("announce", "beta@conf", "topic", "old")
+    a("broadcast", "beta@conf", "alpha@conf", "unread — ✓")
+    fresh = b("purge").json()["deleted"]
+    check(f"{tag} nothing recent is deleted", set(fresh.values()) == {0}, str(fresh))
+    with closing(dialect.for_target(a.db if PG else Path(a.db)).connect()) as conn, conn.dialect.write(conn):
+        for table, column in (("tasks", "created_at"), ("results", "updated_at"), ("events", "at"),
+                              ("notifications", "at"), ("channel", "at")):
+            conn.execute(f"UPDATE {table} SET {column}=?", ("2020-01-01T00:00:00+00:00",))
+    dry = [impl("purge", "--dry-run").json() for impl in (a, b)]
+    check(f"{tag} both count the same", dry[0]["deleted"] == dry[1]["deleted"]
+          and list(dry[0]) == list(dry[1]) and dry[0]["dry_run"] is True, str(dry))
+    done = b("purge").json()
+    check(f"{tag} the purge deletes what was counted", done["deleted"] == dry[0]["deleted"]
+          and {k: done["deleted"][k] for k in ("tasks", "results", "notifications", "channel")}
+          == {"tasks": 1, "results": 1, "notifications": 1, "channel": 1}, str(done))
+    waiting = a("signals", "alpha@conf").json()
+    check(f"{tag} the queued task and the unread broadcast stay",
+          waiting["tasks"] == ["waits"] and waiting["notifications"] == 1
+          and "unread — ✓" in a("poll", "alpha@conf").out, str(waiting))
+    refused = [impl("purge", "--history-days", "0") for impl in (a, b)]
+    check(f"{tag} a zero age is refused alike",
+          refused[0].rc == 1 and refused[0].out.startswith("ERROR")
+          and refused[0].out == refused[1].out, str(refused))
+
+
 def identity(a: Impl, b: Impl, tag: str) -> None:
     """Same folder, same identity and project key — accents included."""
     if shutil.which("git") is None:
@@ -527,7 +699,8 @@ def identity(a: Impl, b: Impl, tag: str) -> None:
 
 
 SCENARIOS = [lifecycle, refusals, priority, fencing, dead_letter, contention,
-             messages, wake_up, machine_queue, retire, payload, worker, worker_failures, wake, supervise, identity]
+             messages, wake_up, machine_queue, retire, payload, worker, worker_failures, wake, supervise, alerts,
+             launch_rights, purge, identity]
 
 
 def main() -> int:

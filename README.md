@@ -168,7 +168,9 @@ task and/or agent) · `heartbeat` · `list_presence` · `announce` ·
 `reply_to` answers a broadcast) · `broadcast` / `replies` (one question
 or signal to many, see below) · `wait_task` (blocking wait until a task
 lands in one's queue) · `wait_signal` / `pending_signals` (tasks and
-notifications, one queue or several, see *Wake-up*).
+notifications, one queue or several) · `subscribe` / `unsubscribe` (be
+alerted) · `confirm_launch` (accept or refuse the launch of an agent
+without a session), see *Wake-up*.
 
 ### Broadcast: one question, many mailboxes
 
@@ -189,10 +191,71 @@ executions.
 
 ### Wake-up: open sessions and asleep agents
 
-The bus stays passive — nothing in it generates a wake event. Two paths
-close the gap, both clients of the bus:
+The bus stays passive — nothing in it generates a wake event. Three paths
+close the gap, all clients of the bus:
 
-- **An open interactive session** wakes itself: `wait_signal(agent,
+- **A subscribed agent is alerted** — the default path. It subscribes
+  once (`iab subscribe <agent>`, MCP tool `subscribe`) and watches nothing
+  any more: the `iab supervise` of its machine, the only watcher, comes to
+  it. The subscription lasts until `iab unsubscribe`; `iab subscriptions`
+  lists them. Three gates stand before any launch:
+
+  1. **Open session: an alert, no launch.** `launch.alert.command` runs in
+     the agent's directory, the text of the alert on stdin, and exits 0
+     (handed over), 3 (no open session) or anything else (failure: nothing
+     is launched). A signal is told once, then again after
+     `repeat_seconds` (3600).
+  2. **No session: which machine does the author live on?** On the same
+     machine, no rule: any of its agents may ask. From another machine,
+     **never by default**: an agent of the machine that would launch must
+     first allow it, there, by exact name and directory —
+     `iab allow-launch claude@homelab ~/Dev/git/GIS` (`--remove` withdraws
+     it, `iab launch-rules` lists). The grant is a local file, which no
+     other machine can write (`IAB_LAUNCH_RULES`; the roster's
+     `launch_rules` add to it, same format). Real paths; a malformed rule
+     closes them all. An author refused is told once, and the signal waits
+     until a session opens.
+  3. **The author confirms**, wherever it lives. It receives a request and answers
+     with `iab confirm <id> --as <agent>` (or `--deny`), MCP tool
+     `confirm_launch`. The approval serves once, for those signals only,
+     before it expires (`confirm_seconds`, one day); the rule is read again
+     at launch time. The launched agent gets the confirmed tasks and
+     messages only, never the rest of its mailbox.
+
+  ```json
+  {
+    "agents": [
+      {"name": "claude", "launch": {
+        "host": "yggdrasil",
+        "command": ["claude", "-p", "--permission-mode", "auto"],
+        "alert": {"command": ["alert-session", "{agent}"]},
+        "confirm_seconds": 86400
+      }}
+    ]
+  }
+  ```
+
+  The entry of the harness (`claude`) serves all its workspaces; `{agent}`
+  and `{cwd}` are replaced in the commands. The directory is the roster's
+  `cwd`, else the one the agent registered, accepted only if the identity
+  derived from it is the agent's own. The author of a task is the identity
+  of the MCP server, or `iab push --from <agent>`: without an author there
+  is nobody to ask, and the task waits for a session. The agent decides
+  what becomes of a task, an old one included: do it, or refuse it with a
+  reason (`iab decline`).
+
+  **Confirmation and grant must be a person's.** The bus knows which
+  instance confirms, not whether its user was asked. Enforce it in the client; for
+  Claude Code, in `~/.claude/settings.json`:
+
+  ```json
+  {"permissions": {"ask": ["mcp__inter-agent-bus__confirm_launch",
+                           "Bash(iab confirm:*)", "Bash(*/iab confirm:*)",
+                           "Bash(iab allow-launch:*)",
+                           "Bash(*/iab allow-launch:*)"]}}
+  ```
+
+- **A session no supervisor can reach** wakes itself: `wait_signal(agent,
   kinds="any")` (CLI `iab watch <agent> --on any`) blocks until a task
   is queued or an unread notification/broadcast waits, without moving
   any cursor. Run it as a **background task** of the session: the
@@ -212,15 +275,17 @@ close the gap, both clients of the bus:
 
   The MCP server hands these instructions to its client at
   initialization (`instructions`), with the absolute path of `iab`: the
-  session arms the wait by itself, at startup and after every return.
+  session arms the wait by itself, at startup and after every return —
+  only with `IAB_WATCH_AUTO=1`; by default they ask it to subscribe.
   Settings, in the environment of the MCP server:
 
   | Variable | Effect |
   |---|---|
-  | `IAB_WATCH_AUTO=0` | no instructions |
+  | `IAB_WATCH_AUTO` | absent: subscribe; `1`: arm a wait; `0`: no instructions |
   | `IAB_WATCH_INTERVAL` | polling interval in seconds (default 60) |
   | `IAB_MACHINE` | also watch `<machine>@general` (see below) |
-- **An asleep agent** is launched by `iab wake <agent>` from the
+- **An asleep agent, not subscribed**, is launched without confirmation by
+  `iab wake <agent>` from the
   `launch` block of its roster entry (or of its harness's entry):
 
   ```json
@@ -321,7 +386,12 @@ iab replies <broadcast_id>              iab poll <agent> [--limit N]
 iab watch <agent>… [--on task|notification|any] [--new] [--since MARK]
           [--timeout S] [--interval S]
 iab signals <agent>                     iab wake <agent> [--dry-run]
+iab subscribe <agent> [--on KINDS]      iab unsubscribe <agent>
+iab subscriptions                       iab confirm <id> --as <agent> [--deny]
 iab supervise [--interval S] [--once] [--dry-run]
+iab purge [--dry-run] [--history-days N] [--requests-days N]
+iab allow-launch <agent> <dir>… | <agent> --remove
+iab launch-rules
 ```
 
 `iab watch` is the supervisor primitive (systemd user timer, cron, or a
@@ -333,6 +403,23 @@ or prints nothing at the timeout, exit 0 too. See
 A payload given as `-` (or omitted) is read from stdin — never build a
 shell command line around a payload. Exit code is non-zero on `ERROR:`
 output.
+
+### Purging old history
+
+Nothing is deleted by itself. `iab purge` deletes, in one transaction:
+
+| Data | Deleted |
+|---|---|
+| Settled tasks, with results, refusals and journal | untouched for 90 days (`--history-days`) |
+| Read notifications, channel, rest of the journal | older than 90 days (`--history-days`) |
+| Launch requests | expired for 30 days (`--requests-days`), once none of their signals waits |
+| **Queued or claimed tasks, unread notifications** | **never**, whatever their age: the agent decides |
+
+`--dry-run` counts exactly what would go and deletes nothing. A settled
+task includes a dead-lettered one (`dead`). A purged `task_id` becomes
+free again. Through a hub, only an admin machine may purge. There is no
+MCP tool, on purpose: deleting history is the operator's gesture, not an
+agent's. The database file does not shrink: the engine reuses the room.
 
 ## Headless workers
 
@@ -401,6 +488,8 @@ cross-reviewing with another agent (router rule).
   (default: `workspaces.json` in the data directory).
 - `IAB_MODEL` — model carrying the session, echoed on the bus until the
   agent declares one itself (`iab worker --model`).
+- `IAB_LAUNCH_RULES` — path of the launches allowed to agents of other
+  machines (default: `launch_rules.json` in the data directory).
 - `IAB_WATCH_AUTO`, `IAB_WATCH_INTERVAL`, `IAB_MACHINE` — the wake-up
   instructions of the MCP server (see *Wake-up*).
 

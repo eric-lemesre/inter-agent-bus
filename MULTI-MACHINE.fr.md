@@ -276,6 +276,28 @@ sa machine et refusée (une ligne `ERROR` à chaque tour) sur les autres. Une se
 une attente `new` garde sa marque d'un long-poll au suivant, si bien que
 rien de ce qui arrive entre deux n'est perdu.
 
+### Agents inscrits aux alertes
+
+L'inscription retient la machine d'où elle est faite : seul l'`iab
+supervise` de cette machine alerte ou lance l'agent.
+
+- **Sur un même poste**, ses agents peuvent demander tout lancement, sans
+  règle.
+- **D'un poste à un autre, jamais par défaut.** Un agent du poste qui
+  lancerait l'autorise sur place : `iab allow-launch <agent> <dossier>`.
+  L'accord est un fichier local ; il ne passe jamais par le moyeu.
+
+Le moyeu garantit que l'auteur d'une tâche, la demande de lancement et la
+confirmation viennent chacun de la machine de l'instance nommée : une
+machine ne peut ni signer une tâche au nom de l'agent d'une autre, ni
+confirmer à sa place. Deux sessions d'une **même** machine, elles, ne sont
+pas distinguées : elles partagent son certificat. Une instance d'un autre
+poste nommée dans une règle doit être rattachée par un admin (`iab bind`) : un nom pris au
+premier usage ne prouve rien, le moyeu refuse alors demande et accord.
+
+**Mettre à jour le moyeu d'abord** : un client récent joint l'auteur à
+chaque `push_task`, ce qu'un moyeu plus ancien refuse.
+
 ### File générale d'une machine
 
 `<machine>@general` (par exemple `odin@general`) est la file générale
@@ -332,7 +354,8 @@ règles applicables par le moyeu :
    machines admin. Fusionner une instance retirée dans celle d'une autre
    machine demande une machine admin ; le successeur doit accepter du
    travail de l'appelant (`accepts_from`), puisqu'il reçoit les tâches
-   en file.
+   en file. `purge` demande toujours une machine admin, quelle que soit
+   la politique.
 3. **`accepts_from`** : qui peut pousser du travail ou envoyer un
    message (notification, chaque destinataire d'une diffusion) à qui —
    la défense principale contre une injection de prompt passant des

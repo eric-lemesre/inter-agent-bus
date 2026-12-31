@@ -153,6 +153,13 @@ SCRIPT: list[tuple[str, dict]] = [
     ("replies", {"broadcast_id": 1}),
     ("poll", {"agent": AGENT, "limit": 10}),
     ("pending_signals", {"agent": "worker@conformance"}),
+    ("subscribe", {"kinds": "task, broadcast"}),
+    ("subscribe", {"agent": "worker@conformance"}),
+    ("subscribe", {"kinds": "mail"}),
+    ("unsubscribe", {"agent": "worker@conformance"}),
+    ("unsubscribe", {"agent": "worker@conformance"}),
+    ("confirm_launch", {"request_id": "0123456789abcdef"}),
+    ("confirm_launch", {}),
     ("get_events", {"task_id": "t1"}),
     ("get_events", {"agent": "worker@conformance", "limit": 3}),
     ("get_system_state", {}),
@@ -162,6 +169,16 @@ SCRIPT: list[tuple[str, dict]] = [
 ]
 
 
+def _untitled(schema, names: bool = False):
+    """A JSON schema without its `title` annotations: SDK 2.1 derives
+    them from the names, 2.4 no longer writes them — they say nothing of
+    what a tool accepts. `names`: the keys are property names."""
+    if isinstance(schema, dict):
+        return {k: _untitled(v, k == "properties" and not names) for k, v in schema.items()
+                if names or k != "title"}
+    return [_untitled(v) for v in schema] if isinstance(schema, list) else schema
+
+
 async def interface(reference: Server, server: Server, tag: str) -> None:
     ref = {t.name: t for t in (await reference.session.list_tools()).tools}
     got = {t.name: t for t in (await server.session.list_tools()).tools}
@@ -169,8 +186,8 @@ async def interface(reference: Server, server: Server, tag: str) -> None:
           f"missing {sorted(set(ref) - set(got))}, extra {sorted(set(got) - set(ref))}")
     for name in sorted(set(ref) & set(got)):
         for field in ("description", "inputSchema", "outputSchema"):
-            a = ref[name].model_dump(by_alias=True).get(field)
-            b = got[name].model_dump(by_alias=True).get(field)
+            a = _untitled(ref[name].model_dump(by_alias=True).get(field))
+            b = _untitled(got[name].model_dump(by_alias=True).get(field))
             check(f"{tag} {name}: same {field}", a == b, f"{json.dumps(b)[:300]}")
     check(f"{tag} server named InterAgentBus", server.init.server_info.name == "InterAgentBus")
 
@@ -186,7 +203,8 @@ async def instructions(reference: list[str], argv: list[str], db: str, ref_db: s
     """The wake-up instructions of the initialization, word for word, for
     the default settings, a machine queue with an interval, and none."""
     for label, extra in (("default", {}),
-                         ("machine queue", {"IAB_MACHINE": "Odin", "IAB_WATCH_INTERVAL": "90"}),
+                         ("machine queue", {"IAB_WATCH_AUTO": "1", "IAB_MACHINE": "Odin",
+                                            "IAB_WATCH_INTERVAL": "90"}),
                          ("disabled", {"IAB_WATCH_AUTO": "0"})):
         async with Server("reference", reference, ref_db, cwd, extra) as ref, \
                 Server("judged", argv, db, cwd, extra) as server:

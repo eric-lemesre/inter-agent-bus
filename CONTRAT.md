@@ -134,6 +134,14 @@ suite (§ 11) on every pair of implementations.
   (`push`, `claim`, `expire`, `dead`, `publish`, `extend`, `cancel`,
   `requeue`, …).
 - At-least-once delivery: a task may run twice.
+- Purge (`iab purge`): the history limit applies to settled tasks (their
+  last event and result included), then to results, refusals and events
+  without a task, to notifications at or below their target's cursor and
+  to channel entries no notification refers to; the other limit to
+  `expires_at` of the launch requests none of whose signals waits.
+  `queued`, `claimed` and unread rows are never deleted. Ids are never
+  reused. A dry run is the same transaction, rolled back. Journal:
+  `purge`, detail `<table> <rows>, …`, when something was deleted.
 
 ## 7. Identity and project key
 
@@ -233,6 +241,27 @@ suite (§ 11) on every pair of implementations.
   task back. Anything but a number >= 0 is refused by both:
   `ERROR: launch.after_seconds of '<agent>' must be a number of seconds
   >= 0.`
+- Subscribed instances (`subscriptions` table): an entry whose `launch`
+  holds an `alert` block serves only them. Answers: `ALERTED: open
+  session`, `WAITING: no open session — …`, or those of a launch.
+  `alert.command` exits 0 (handed over), 3 (no session), anything else
+  (`ERROR:`, nothing is launched). Alert and launch take the wake lock;
+  only a launch counts in the budget.
+- An author proven to be of the launching machine needs no rule: on a hub,
+  the same binding as the agent's; without one, a SQLite file whose
+  database has no `agent_machines` table. A shared PostgreSQL server
+  proves nothing: every author needs a rule there.
+- `launch_rules` (roster) and the file `IAB_LAUNCH_RULES` written by
+  `allow-launch`: a list of objects of exactly two keys, `from` (exact
+  names) and `in` (absolute directories, not the root), compared as real
+  paths. A malformed rule stops the pass (`supervise --once` returns 1).
+- `launch_requests`: `pending`, `approved`, `denied`, `refused`, `used`,
+  `void`; expired once `expires_at` is past. An approval is spent under
+  the wake lock, right before the launch. The same signals never make two
+  requests; a spent approval allows a new one.
+- `tasks.author` (empty if unknown) and the snapshot fields `senders` (per
+  author, what may wake) and `launch_requests` (for the instance to
+  decide) are common to the implementations.
 
 ## 11. Conformance suite
 
@@ -326,6 +355,7 @@ wakes it. Continuous integration runs it on SQLite and on the TLS bench.
 - Initialization carries the wake-up `instructions` of
   `session_instructions` in `store.py`, word for word, the path of the
   `iab` command next to the server aside (`iab` when there is none);
+  subscribe by default, arm a wait with `IAB_WATCH_AUTO=1`;
   `IAB_WATCH_AUTO=0` sends none.
 - The native server refuses `IAB_HUB` at every call, as the native
   command line does (§ 1).

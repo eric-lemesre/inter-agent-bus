@@ -25,6 +25,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The output holds non-ASCII (—): print it in UTF-8 even where the console
+# code page is another (cp1252 on Windows).
+for stream in (sys.stdout, sys.stderr):
+    stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 ROOT = Path(__file__).resolve().parent.parent / "rust"
 DEFAULT_DAYS = 7
 # The modes that sweep by reference to one build, never by age.

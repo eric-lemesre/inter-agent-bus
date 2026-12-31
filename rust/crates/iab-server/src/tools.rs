@@ -335,6 +335,7 @@ fn operation(name: &str, args: &Args, client: Option<&Client>) -> Result<String,
             a.int("priority"),
             a.int("max_attempts"),
             a.flag("notify"),
+            acting(""),
         ),
         "claim_task" => bus.claim_task(
             a.text("agent_name"),
@@ -403,6 +404,9 @@ fn operation(name: &str, args: &Args, client: Option<&Client>) -> Result<String,
             a.text("since"),
         ),
         "pending_signals" => bus.pending_signals(a.text("agent")),
+        "subscribe" => bus.subscribe(acting(a.text("agent")), a.text("kinds")),
+        "unsubscribe" => bus.unsubscribe(acting(a.text("agent"))),
+        "confirm_launch" => bus.confirm_launch(a.text("request_id"), acting(""), a.flag("approve")),
         "wait_task" => bus.wait_for_task(
             a.text("agent"),
             a.float("timeout_seconds"),
@@ -449,11 +453,11 @@ mod tests {
     }
 
     #[test]
-    fn twenty_three_tools_with_unique_names() {
+    fn every_tool_has_a_unique_name() {
         let mut names: Vec<_> = TOOLS.iter().map(|s| s.name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 28);
     }
 
     #[test]

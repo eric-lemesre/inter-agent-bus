@@ -1,4 +1,4 @@
-//! The 25 tools as `servers/shared_memory/server.py` declares them: names,
+//! The 28 tools as `servers/shared_memory/server.py` declares them: names,
 //! descriptions, parameters, types and defaults, so that both servers
 //! announce the same interface (`CONTRAT.md`, § 12).
 
@@ -127,7 +127,7 @@ pub const TOOLS: &[Spec] = &[
     },
     Spec {
         name: "push_task",
-        description: "Queue a task for a registered agent (higher priority is served first; after max_attempts expired leases the task is dead-lettered); unless notify=False a directed notification wakes the target's watcher.",
+        description: "Queue a task for a registered agent (higher priority is served first; after max_attempts expired leases the task is dead-lettered); unless notify=False a directed notification wakes the target's watcher. If the target has no open session, you may be asked to confirm its launch (confirm_launch).",
         params: &[
             Param {
                 name: "target_agent",
@@ -531,6 +531,47 @@ pub const TOOLS: &[Spec] = &[
             kind: Kind::Str,
             default: None,
         }],
+    },
+    Spec {
+        name: "subscribe",
+        description: "Be alerted by the machine's supervisor when a signal waits for you (agent, default you), instead of keeping a wait armed — kinds: any, or a comma-separated list of task, notification, broadcast; lasts until unsubscribe.",
+        params: &[
+            Param {
+                name: "agent",
+                kind: Kind::Str,
+                default: Some(Fallback::Str("")),
+            },
+            Param {
+                name: "kinds",
+                kind: Kind::Str,
+                default: Some(Fallback::Str("any")),
+            },
+        ],
+    },
+    Spec {
+        name: "unsubscribe",
+        description: "Stop the supervisor's alerts to an instance (default you).",
+        params: &[Param {
+            name: "agent",
+            kind: Kind::Str,
+            default: Some(Fallback::Str("")),
+        }],
+    },
+    Spec {
+        name: "confirm_launch",
+        description: "Answer a launch request addressed to you: may the agent without an open session be started to handle what you sent it? Ask your user first — never confirm on your own; approve=False denies; an approval serves once, and only before the request expires.",
+        params: &[
+            Param {
+                name: "request_id",
+                kind: Kind::Str,
+                default: None,
+            },
+            Param {
+                name: "approve",
+                kind: Kind::Bool,
+                default: Some(Fallback::Bool(true)),
+            },
+        ],
     },
     Spec {
         name: "wait_task",

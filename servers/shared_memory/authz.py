@@ -46,13 +46,17 @@ ACTING = {
     "poll": "agent",
     "acquire_wake_lock": "agent", "renew_wake_lock": "agent",
     "release_wake_lock": "agent", "record_wake": "agent",
+    # The author of a task is who may later confirm a launch: a machine
+    # names only its own instances.
+    "push_task": "author", "subscribe": "agent", "unsubscribe": "agent",
+    "request_launch": "agent", "use_launch": "agent", "confirm_launch": "requester",
 }
 # Operations whose core function uses the name AS WRITTEN (no address
 # resolution): the literal name is what must be bound — resolving it here
 # could skip the check on an ambiguous bare harness the core accepts.
 _LITERAL = {"register_agent", "rename_agent", "retire_agent", "publish_result", "decline_task",
             "touch_presence", "record_wake", "touch_identity", "acquire_wake_lock", "renew_wake_lock",
-            "release_wake_lock"}
+            "release_wake_lock", "use_launch"}
 DEFAULT_ORCHESTRATORS = ("role:admin",)
 
 
@@ -162,6 +166,9 @@ class Authz:
         release if the operation fails (see after) — else (ERROR line,
         None). Every rule is checked BEFORE anything is bound."""
         principals = self.principals(machine, caller)
+        if op == "purge" and machine["role"] != "admin":
+            # It deletes everybody's history: no policy opens it to others.
+            return "ERROR: 'purge' needs an admin machine.", None
         if self._orchestrator_op(op, arguments) and not _matches(principals,
                                                                  self.orchestrators):
             return (f"ERROR: '{op}' is an orchestrator operation — not allowed for "
@@ -191,6 +198,21 @@ class Authz:
             refused = self._refuses_channel(principals)
             if refused:
                 return refused, None
+        if (op == "request_launch" and arguments.get("allowed")) or (
+                op == "confirm_launch" and arguments.get("approve")):
+            # Within one machine its certificate is enough. Across machines
+            # a launch rule names an instance: first come is not trust, only
+            # an admin's binding says whose name it is.
+            asker, unresolved = store.resolve_agent(str(arguments.get("requester", "")))
+            if unresolved:
+                return unresolved, None
+            target = (acting if op == "request_launch"
+                      else store.launch_target(str(arguments.get("request_id", ""))))
+            asker_on = registry.bound_machine(asker)
+            local = target and asker_on and asker_on == registry.bound_machine(target)
+            if not local and registry.pinned_machine(asker) is None:
+                return (f"ERROR: agent '{asker}' may not have an agent launched: no admin "
+                        f"bound it to its machine (`iab bind {asker} <machine>`)."), None
         if op in ("claim_task", "decline_task"):
             # `by` names a second instance (who claims or refuses from a
             # shared queue): another machine's instance may not be named.

@@ -13,7 +13,7 @@ pub mod instructions;
 pub mod pytext;
 mod store;
 
-pub use store::{Bus, db_info};
+pub use store::{Bus, DEFAULT_LAUNCH_TTL, db_info};
 
 /// Failures of the core.
 #[derive(Debug, thiserror::Error)]

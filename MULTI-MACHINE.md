@@ -263,6 +263,28 @@ up with `iab watch --on any` in the background, long-polling the hub;
 a `new` wait keeps its mark from one long-poll to the next, so nothing
 arriving in between is missed.
 
+### Agents subscribed to alerts
+
+A subscription records the machine it is made from: only the `iab
+supervise` of that machine alerts or launches the agent.
+
+- **Within a machine**, its agents may ask for any launch, no rule needed.
+- **From one machine to another, never by default.** An agent of the
+  machine that would launch allows it there: `iab allow-launch
+  <agent> <directory>`. The grant is a local file; it never travels
+  through the hub.
+
+The hub guarantees that the author of a task, the launch request and the
+confirmation each come from the machine of the instance they name: a
+machine can neither sign a task as another's agent nor confirm in its
+place. Two sessions of the **same** machine are not told apart: they share
+its certificate. An instance of another machine named in a rule must be bound by an admin
+(`iab bind`): a name taken on first use proves nothing, and the hub then
+refuses both request and approval.
+
+**Upgrade the hub first**: a recent client sends the author with every
+`push_task`, which an older hub refuses.
+
 ### General queue of a machine
 
 `<machine>@general` (for instance `odin@general`) is the general queue
@@ -316,7 +338,8 @@ enforce three rules:
    principals of `policy.orchestrators` — the admin machines by default.
    Merging a retired instance into another machine's instance needs an
    admin machine; the successor must accept work from the caller
-   (`accepts_from`), since it receives the queued tasks.
+   (`accepts_from`), since it receives the queued tasks. `purge` always
+   needs an admin machine, whatever the policy.
 3. **`accepts_from`**: who may push work or send a message (a
    notification, every recipient of a broadcast) to whom — the main
    defence against a prompt injection travelling from one machine's

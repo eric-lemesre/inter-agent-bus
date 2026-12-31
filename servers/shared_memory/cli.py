@@ -287,6 +287,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="expired leases before dead-lettering (default: 3)")
     p.add_argument("--no-notify", action="store_true",
                    help="do not drop a wake-up notification in the target's mailbox")
+    p.add_argument("--from", dest="author", default="", metavar="AGENT",
+                   help="your instance: who is asked to confirm the launch of an asleep "
+                        "target (without it, the task waits for a session)")
 
     p = sub.add_parser("claim", help="claim the next task of an agent's queue, under lease")
     p.add_argument("agent")
@@ -396,12 +399,46 @@ def main(argv: list[str] | None = None) -> int:
                                        "notifications, broadcasts) — read only")
     p.add_argument("agent")
 
+    p = sub.add_parser("subscribe", help="be alerted by this machine's supervisor when a "
+                                         "signal waits, instead of keeping a wait armed")
+    p.add_argument("agent")
+    p.add_argument("--on", default="any", metavar="KINDS",
+                   help="any (default), or a list among task,notification,broadcast")
+
+    p = sub.add_parser("unsubscribe", help="stop the supervisor's alerts to an agent")
+    p.add_argument("agent")
+
+    sub.add_parser("subscriptions", help="the agents subscribed to alerts")
+
+    p = sub.add_parser("confirm", help="answer a launch request addressed to you: may the "
+                                       "agent without an open session be started?")
+    p.add_argument("request_id")
+    p.add_argument("--as", dest="requester", required=True, metavar="AGENT",
+                   help="your instance, the author of the task or message")
+    p.add_argument("--deny", action="store_true", help="refuse the launch")
+
     p = sub.add_parser("wake", help="launch an asleep agent if a signal waits for it, "
                                     "from the roster's `launch` block (one decision, synchronous)")
     p.add_argument("agent")
     p.add_argument("--dry-run", action="store_true",
                    help="print the decision and the command, launch nothing")
     p.add_argument("--host", help="this machine's name, matched against launch.host")
+
+    p = sub.add_parser("allow-launch", help="let an agent of ANOTHER machine have agents launched "
+                                            "on this one, in these directories (never by default)")
+    p.add_argument("agent", help="its exact instance name")
+    p.add_argument("directory", nargs="*")
+    p.add_argument("--remove", action="store_true", help="withdraw what was granted to it")
+
+    sub.add_parser("launch-rules", help="what was granted on this machine with allow-launch")
+
+    p = sub.add_parser("purge", help="delete old history (settled tasks, read notifications, "
+                                     "channel, journal, closed launch requests); what "
+                                     "waits is never deleted")
+    p.add_argument("--dry-run", action="store_true", help="count, delete nothing")
+    p.add_argument("--history-days", type=int, default=90, metavar="DAYS")
+    p.add_argument("--requests-days", type=int, default=30, metavar="DAYS",
+                   help="launch requests, counted from their expiry")
 
     p = sub.add_parser("supervise", help="the single watcher: wake every roster agent "
                                          "with a `launch` block when a signal waits")
@@ -592,8 +629,12 @@ def main(argv: list[str] | None = None) -> int:
         "retire": lambda: bus.retire_agent(args.name, args.into, args.reason, args.undo),
         "push": lambda: bus.push_task(
             args.agent, args.task_id, _content(args.payload), args.priority,
-            args.max_attempts, not args.no_notify,
+            args.max_attempts, not args.no_notify, args.author,
         ),
+        "subscribe": lambda: bus.subscribe(args.agent, args.on),
+        "unsubscribe": lambda: bus.unsubscribe(args.agent),
+        "subscriptions": lambda: bus.list_subscriptions(),
+        "confirm": lambda: bus.confirm_launch(args.request_id, args.requester, not args.deny),
         "watch": lambda: _watch(args.agent, args.timeout, args.interval, args.on,
                                 args.new, args.since),
         "signals": lambda: bus.pending_signals(args.agent),
@@ -623,6 +664,9 @@ def main(argv: list[str] | None = None) -> int:
         "poll": lambda: bus.poll(args.agent, args.limit),
         "presence": lambda: bus.list_presence(args.all),
         "log": lambda: bus.get_events(args.task_id, args.agent, args.limit),
+        "allow-launch": lambda: wake.allow_launch(args.agent, args.directory, args.remove),
+        "launch-rules": wake.list_rules,
+        "purge": lambda: bus.purge(args.history_days, args.requests_days, args.dry_run),
         "whoami": _whoami,
         "install": lambda: _install(args.scope, args.agent_name, args.print_only),
     }[args.command]()
