@@ -13,6 +13,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+# The report holds non-ASCII (—): print it in UTF-8 even where the console
+# code page is another (cp1252 on Windows).
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 HERE = Path(__file__).resolve().parent
 BALAI = HERE / "balai.py"
 failures: list[str] = []
