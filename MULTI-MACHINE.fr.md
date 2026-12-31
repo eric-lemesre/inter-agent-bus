@@ -327,9 +327,12 @@ règles applicables par le moyeu :
    rattachement derrière elle. `iab machines` liste les instances de
    chaque machine.
 2. **Opérations d'orchestrateur** : annuler, re-proposer, renommer,
-   publier en force, diffuser vers un motif (`*`, `harnais@*`…).
+   retirer, publier en force, diffuser vers un motif (`*`, `harnais@*`…).
    Réservées aux principaux de `policy.orchestrators` — par défaut les
-   machines admin.
+   machines admin. Fusionner une instance retirée dans celle d'une autre
+   machine demande une machine admin ; le successeur doit accepter du
+   travail de l'appelant (`accepts_from`), puisqu'il reçoit les tâches
+   en file.
 3. **`accepts_from`** : qui peut pousser du travail ou envoyer un
    message (notification, chaque destinataire d'une diffusion) à qui —
    la défense principale contre une injection de prompt passant des

@@ -157,6 +157,17 @@ suite (§ 11) on every pair of implementations.
 - **On Windows the real path has no `\\?\` prefix**: that is the form
   `os.path.realpath` returns. An implementation whose resolution adds
   that prefix strips it before computing.
+- Retirement: `agents.retired_at` (empty for an active identity),
+  `successor` and `retire_reason`. A retired name is refused by every
+  resolution of an address or of an actor with
+  `ERROR: agent '<name>' is retired — merged into '<successor>'; address
+  '<successor>'.` (or `ERROR: agent '<name>' is retired.` without a
+  successor), before any other check; bare harness lookups, broadcast
+  scopes, `known agents`, presence and state skip it. A merge moves the
+  queued tasks, the refusals and the **unread** notifications — re-inserted
+  under new sequence numbers, the originals deleted — and points every
+  `successor` that named the retired identity to the new one; a rename
+  carries `successor` links, refusals and wake locks.
 
 ## 8. Command line
 
@@ -282,7 +293,7 @@ wakes it. Continuous integration runs it on SQLite and on the TLS bench.
 
 ## 12. MCP server
 
-- Same 24 tools as `servers/shared_memory/server.py`: same names,
+- Same 25 tools as `servers/shared_memory/server.py`: same names,
   descriptions, parameters, types and defaults, hence the same
   `inputSchema`; every tool declares the output schema
   `{"result": string}`.

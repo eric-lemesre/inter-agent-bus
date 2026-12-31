@@ -163,6 +163,18 @@ passe la suite de conformité (§ 11) sur chaque paire d'implémentations.
 - **Sous Windows, le chemin réel est sans préfixe `\\?\`** : c'est la
   forme que renvoie `os.path.realpath`. Une implémentation dont la
   fonction de résolution ajoute ce préfixe le retire avant de calculer.
+- Retrait : `agents.retired_at` (vide pour une identité active),
+  `successor` et `retire_reason`. Un nom retiré est refusé par toute
+  résolution d'une adresse ou d'un acteur par
+  `ERROR: agent '<nom>' is retired — merged into '<successeur>'; address
+  '<successeur>'.` (ou `ERROR: agent '<nom>' is retired.` sans
+  successeur), avant tout autre contrôle ; les recherches par harnais nu,
+  les portées de diffusion, la liste des agents connus, la présence et
+  l'état l'ignorent. Une fusion déplace les tâches en file, les refus et
+  les notifications **non lues** — réinsérées sous de nouveaux numéros,
+  les originales supprimées — et fait pointer vers le nouveau successeur
+  tout `successor` qui nommait l'identité retirée ; un renommage emporte
+  les liens `successor`, les refus et les verrous de réveil.
 
 ## 8. Ligne de commande
 
@@ -294,7 +306,7 @@ réveille. L'intégration continue le joue sur SQLite et sur le banc TLS.
 
 ## 12. Serveur MCP
 
-- Mêmes 24 outils que `servers/shared_memory/server.py` : mêmes noms,
+- Mêmes 25 outils que `servers/shared_memory/server.py` : mêmes noms,
   descriptions, paramètres, types et valeurs par défaut, donc même
   `inputSchema` ; chaque outil déclare le schéma de sortie
   `{"result": string}`.

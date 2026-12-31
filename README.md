@@ -84,6 +84,21 @@ Authors and readers must be registered: `announce`, `notify`, `poll`,
 `heartbeat` and cursor reads refuse an unknown name instead of returning
 an empty, misleading result.
 
+An identity that is no longer used is **retired**, not deleted:
+`retire_agent` (CLI `iab retire <name> [--into <successor>]`) merges it
+into an existing successor — its queued tasks, unread notifications and
+refusals move in one transaction, its history (journal, results, read
+notifications, channel) stays under its own name. The retired name is
+then refused everywhere with its successor named (`ERROR: agent 'x' is
+retired — merged into 'y'; address 'y'.`), cannot register again (an
+old session still open under it learns its successor), is skipped by
+broadcasts and by `iab supervise`, and is listed only by
+`iab presence --all`. A retirement is refused while the identity holds a
+claimed task or is being woken, and — without a successor — while tasks
+wait in its queue. `--undo` reactivates it (what moved stays with the
+successor). Through a hub it is an orchestrator operation; merging into
+another machine's instance needs an admin machine.
+
 ### Other agent clients (Kimi, DeepSeek, …)
 
 Emit the registration block with the client's roster identity and
@@ -108,7 +123,7 @@ in interactive sessions only — headless mode goes through
 machine: `iab`, the command line (every bus subcommand, `worker`, `wake`
 and `supervise` included; the hub, pairing, `review` and `install` stay
 Python-only), and `iab-server`, the MCP server
-with the same 24 tools. Both speak to the same SQLite file or PostgreSQL
+with the same 25 tools. Both speak to the same SQLite file or PostgreSQL
 server (over TLS) as the Python implementation, at the same time;
 `IAB_HUB` is refused. Linux (x86_64): every release carries
 `iab-<version>-x86_64-unknown-linux-musl.tar.gz`, static executables
@@ -140,7 +155,8 @@ project key — a mismatch is diagnosable in one call.
 
 ## MCP tools
 
-`whoami` · `register_agent` · `rename_agent` · `push_task` · `claim_task` (head of
+`whoami` · `register_agent` · `rename_agent` · `retire_agent` (retirement,
+merge into a successor) · `push_task` · `claim_task` (head of
 one's queue, or one specific task via `task_id`; `by` on a machine's
 general queue) · `publish_result`
 (settles the task; pass the claim's `attempt` token — lease fencing) ·
@@ -288,6 +304,7 @@ without MCP and without `python -c`:
 ```
 iab register <agent> [-d DESC] [--cwd DIR] [--model M]
 iab rename <old> <new>                  iab result <task_id>
+iab retire <agent> [--into SUCCESSOR] [--reason R] [--undo]
 iab push <agent> <task_id> [payload|-]  iab state
 iab claim <agent> [--lease S] [--task-id ID] [--by AGENT]
 iab publish <agent> <task_id> [content|-] [--attempt N] [--force]
@@ -297,7 +314,7 @@ iab extend <task_id> [--lease S]        iab whoami
 iab heartbeat <agent> [--ttl S] [--capabilities JSON] [--model M]
 iab announce <author> <topic> [message|-]
 iab channel [--agent A | --since N] [--topic T] [--limit N]
-iab presence
+iab presence [--all]
 iab notify <author> <agent> [message|-] [--reply-to ID] [--wake]
 iab broadcast <author> <scope> [message|-] [--alive-only] [--wake]
 iab replies <broadcast_id>              iab poll <agent> [--limit N]

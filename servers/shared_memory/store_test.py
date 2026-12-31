@@ -28,6 +28,9 @@ sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 HERE = Path(__file__).parent
 fail = 0
+# The suite runs on a temporary database only: a hub named by the
+# operator's environment would route the CLI calls to the real bus.
+os.environ.pop("IAB_HUB", None)
 from testdb import PG, fresh_db  # noqa: E402  (engine under test)
 
 
@@ -1553,6 +1556,88 @@ with tempfile.TemporaryDirectory() as tmp:
         "command": [sys.executable, "-c", "pass"], "after_seconds": 3600}}], dry_run=True)
     check("the launcher of a machine queue waits for after_seconds", r == "NO_SIGNAL", r)
     store.cancel_task("g-3")
+
+    # ---- Retirement of an identity, merge into a successor.
+    for name in ("old@ret", "new@ret", "peer@ret", "solo@ret"):
+        store.register_agent(name, "retire test")
+    store.poll("new@ret")
+    store.notify("peer@ret", "old@ret", "read before")
+    store.poll("old@ret")
+    store.notify("peer@ret", "old@ret", "unread one")
+    store.push_task("old@ret", "r-q", "queued work")
+    store.push_task("old@ret", "r-c", "claimed work")
+    store.claim_task("old@ret", task_id="r-c")
+    store.notify("peer@ret", "new@ret", "for new")
+    store.poll("new@ret")  # new's cursor is now past every notification of old
+    r = store.retire_agent("old@ret", into="new@ret")
+    check("a retirement is refused while a task is claimed",
+          r.startswith("ERROR") and "r-c" in r, r)
+    store.cancel_task("r-c")
+    check("an unknown successor is refused",
+          store.retire_agent("old@ret", into="ghost@ret").startswith("ERROR"))
+    check("a merge into itself is refused",
+          store.retire_agent("old@ret", into="old@ret").startswith("ERROR"))
+    check("the bus and machine queues cannot be retired",
+          store.retire_agent("bus").startswith("ERROR")
+          and store.retire_agent("odin@general").startswith("ERROR"))
+    check("without a successor, waiting tasks refuse the retirement",
+          store.retire_agent("old@ret").startswith("ERROR"))
+    r = store.retire_agent("old@ret", into="new@ret", reason="merged by test")
+    check("the merge succeeds and counts what moved", r.startswith("OK") and "1 queued" in r, r)
+    moved = json.loads(store.poll("new@ret"))
+    check("the unread notifications reach the successor, above its read cursor",
+          [n["message"] for n in moved if n["author"] == "peer@ret"] == ["unread one"]
+          and any("r-q" in n["message"] for n in moved), json.dumps(moved))
+    t = json.loads(store.claim_task("new@ret"))
+    check("the queued task moved to the successor", t.get("task_id") == "r-q", json.dumps(t))
+    store.cancel_task("r-q")
+    r = store.push_task("old@ret", "r-x", "late")
+    check("a retired name is refused as a target, its successor named",
+          r.startswith("ERROR") and "retired" in r and "new@ret" in r, r)
+    check("…as an actor too (poll, claim, heartbeat, register)",
+          all(x.startswith("ERROR") and "new@ret" in x for x in (
+              store.poll("old@ret"), store.claim_task("old@ret"),
+              store.heartbeat("old@ret"), store.register_agent("old@ret"))))
+    store.touch_identity({"agent_name": "old@ret"})
+    names = [a["agent"] for a in json.loads(store.list_presence())]
+    check("a retired identity leaves the presence list, the piggyback cannot revive it",
+          "old@ret" not in names and "new@ret" in names, str(names))
+    every = {a["agent"]: a for a in json.loads(store.list_presence(include_retired=True))}
+    check("…but is listed with include_retired, its successor named",
+          every["old@ret"]["status"] == "retired"
+          and every["old@ret"]["successor"] == "new@ret", json.dumps(every.get("old@ret")))
+    state = json.loads(store.get_system_state())
+    check("the system state lists it apart",
+          state["retired"].get("old@ret") == "new@ret" and "old@ret" not in state["agents"])
+    recipients, _ = store.broadcast_recipients("*@ret")
+    check("broadcasts skip a retired identity", "old@ret" not in recipients, str(recipients))
+    check("its history stays under its own name",
+          any(e["event"] == "retire" for e in json.loads(store.get_events(agent="old@ret"))))
+    check("a retired identity cannot be retired again",
+          store.retire_agent("old@ret", into="peer@ret").startswith("ERROR"))
+    store.rename_agent("new@ret", "next@ret")
+    check("a rename of the successor carries the link",
+          "next@ret" in store.poll("old@ret"), store.poll("old@ret"))
+    store.retire_agent("next@ret", into="peer@ret")
+    check("a chain of merges points to the last successor",
+          "peer@ret" in store.poll("old@ret"), store.poll("old@ret"))
+    check("a retired successor is refused",
+          store.retire_agent("solo@ret", into="old@ret").startswith("ERROR"))
+    check("a plain retirement without waiting tasks succeeds",
+          store.retire_agent("solo@ret", reason="gone").startswith("OK")
+          and store.push_task("solo@ret", "r-y", "x") == "ERROR: agent 'solo@ret' is retired.")
+    check("undo reactivates it",
+          store.retire_agent("solo@ret", undo=True).startswith("OK")
+          and store.heartbeat("solo@ret").startswith("{"))
+    check("undo of an active identity is refused",
+          store.retire_agent("solo@ret", undo=True).startswith("ERROR"))
+    out = subprocess.run(cli + ["retire", "solo@ret", "--into", "peer@ret", "--reason", "cli"],
+                         env=os.environ.copy(), capture_output=True, text=True, encoding="utf-8")
+    check("cli retire round-trips", out.stdout.startswith("OK"), out.stdout + out.stderr)
+    out = subprocess.run(cli + ["presence", "--all"],
+                         env=os.environ.copy(), capture_output=True, text=True, encoding="utf-8")
+    check("cli presence --all lists retired identities", '"retired"' in out.stdout,
+          out.stdout + out.stderr)
 
     del os.environ["IAB_DB"]
 

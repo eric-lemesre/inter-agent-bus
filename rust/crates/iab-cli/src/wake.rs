@@ -7,10 +7,10 @@
 //! its own thread. What to launch comes from the roster, never from here;
 //! every state (signals, lock, budget, journal) lives in the database.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -603,16 +603,33 @@ pub fn supervise(bus: &Bus, interval: f64, once: bool, dry_run: bool, host: Opti
     ));
     let host = Arc::new(host);
     let mut running: HashMap<String, JoinHandle<()>> = HashMap::new();
+    // A retired identity is reported once, then left alone: the roster
+    // still declares it, the bus refuses it for good.
+    let retired: Arc<Mutex<HashSet<String>>> = Arc::default();
     loop {
         for name in &names {
+            if retired.lock().is_ok_and(|set| set.contains(name)) {
+                continue;
+            }
             if running.get(name).is_some_and(|handle| !handle.is_finished()) {
                 continue;
             }
-            let (bus, roster, host, agent) =
-                (bus.clone(), Arc::clone(&roster), Arc::clone(&host), name.clone());
+            let (bus, roster, host, agent, retired) = (
+                bus.clone(),
+                Arc::clone(&roster),
+                Arc::clone(&host),
+                name.clone(),
+                Arc::clone(&retired),
+            );
             let spawned = thread::Builder::new().spawn(move || {
-                let result = wake_agent(&bus, &agent, Some(&roster), dry_run, Some(&host));
+                let mut result = wake_agent(&bus, &agent, Some(&roster), dry_run, Some(&host));
                 if result != "NO_SIGNAL" {
+                    if result.contains(&format!("agent '{agent}' is retired")) {
+                        if let Ok(mut set) = retired.lock() {
+                            set.insert(agent.clone());
+                        }
+                        result.push_str(" — no longer supervised (remove it from the roster)");
+                    }
                     log(&format!("{agent}: {result}"));
                 }
             });

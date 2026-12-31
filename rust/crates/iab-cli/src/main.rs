@@ -56,6 +56,20 @@ enum Command {
     /// move an identity to a new name (queue, results, notifications,
     /// cursors, presence, journal follow)
     Rename { old: String, new: String },
+    /// retire an identity for good, optionally merged into an existing
+    /// successor (queued tasks, unread notifications and refusals move;
+    /// history stays)
+    Retire {
+        name: String,
+        /// the existing successor
+        #[arg(long, default_value = "")]
+        into: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+        /// reactivate a retired identity
+        #[arg(long)]
+        undo: bool,
+    },
     /// queue a task for a registered agent
     Push {
         agent: String,
@@ -249,7 +263,11 @@ enum Command {
     /// what waits for an agent (tasks, unread notifications, broadcasts) — read only
     Signals { agent: String },
     /// list all known agents and their presence status
-    Presence,
+    Presence {
+        /// include retired identities
+        #[arg(long)]
+        all: bool,
+    },
     /// transition history (push/claim/expire/publish/announce)
     Log {
         task_id: Option<String>,
@@ -409,6 +427,12 @@ fn run(command: Command) -> Result<String, Refusal> {
             model,
         } => bus.register_agent(&name, &description, &cwd, model.as_deref())?,
         Command::Rename { old, new } => bus.rename_agent(&old, &new)?,
+        Command::Retire {
+            name,
+            into,
+            reason,
+            undo,
+        } => bus.retire_agent(&name, &into, &reason, undo)?,
         Command::Push {
             agent,
             task_id,
@@ -516,7 +540,7 @@ fn run(command: Command) -> Result<String, Refusal> {
             On::Any => bus.wait_signal(&agent.join(","), "any", timeout, interval, new, &since)?,
         },
         Command::Signals { agent } => bus.pending_signals(&agent)?,
-        Command::Presence => bus.list_presence()?,
+        Command::Presence { all } => bus.list_presence(all)?,
         Command::Log {
             task_id,
             agent,

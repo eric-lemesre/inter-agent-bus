@@ -309,6 +309,56 @@ def machine_queue(a: Impl, b: Impl, tag: str) -> None:
           out.out)
 
 
+def retire(a: Impl, b: Impl, tag: str) -> None:
+    """Retirement of an identity merged into a successor: what moves, what
+    the retired name answers everywhere, presence, state and undo."""
+    for name in ("old@conf", "new@conf", "peer@conf"):
+        a("register", name)
+    b("poll", "new@conf")
+    a("notify", "peer@conf", "old@conf", "non lu — ✓")
+    a("push", "old@conf", "q1", "x")
+    a("push", "old@conf", "c1", "x")
+    b("claim", "old@conf", "--task-id", "c1")
+    out = b("retire", "old@conf", "--into", "new@conf")
+    check(f"{tag} a retirement is refused while a task is claimed",
+          strip_newline(out.out) == "ERROR: agent 'old@conf' still holds claimed tasks (c1) — "
+          "let them finish or expire, or requeue them, then retire.", out.out)
+    a("cancel", "c1")
+    out = b("retire", "old@conf", "--reason", "x")
+    check(f"{tag} without a successor, waiting tasks refuse it", refused(out), out.out)
+    out = b("retire", "old@conf", "--into", "new@conf", "--reason", "fusion — ✓")
+    check(f"{tag} the merge answers what moved",
+          strip_newline(out.out) == "OK: agent 'old@conf' retired, merged into 'new@conf' "
+          "(1 queued task(s), 3 unread notification(s) moved).", out.out)
+    notes = a("poll", "new@conf").json()
+    check(f"{tag} the unread notifications reach the successor",
+          [n["message"] for n in notes if n["author"] == "peer@conf"] == ["non lu — ✓"],
+          str(notes))
+    check(f"{tag} the queued task moved",
+          a("claim", "new@conf").json().get("task_id") == "q1")
+    out = a("push", "old@conf", "late", "x")
+    check(f"{tag} the retired name is refused, its successor named",
+          strip_newline(out.out) == "ERROR: agent 'old@conf' is retired — merged into "
+          "'new@conf'; address 'new@conf'.", out.out)
+    check(f"{tag} …as an actor too", refused(b("register", "old@conf")) and refused(b("poll", "old@conf")))
+    names = [x["agent"] for x in b("presence").json()]
+    every = {x["agent"]: x for x in a("presence", "--all").json()}
+    check(f"{tag} presence hides it, --all shows it retired with its successor",
+          "old@conf" not in names and every.get("old@conf", {}).get("status") == "retired"
+          and every["old@conf"].get("successor") == "new@conf", str(every.get("old@conf")))
+    state = b("state").json()
+    check(f"{tag} the state lists it apart",
+          state.get("retired") == {"old@conf": "new@conf"} and "old@conf" not in state["agents"],
+          str(state.get("retired")))
+    events = a("log", "-a", "old@conf").json()
+    check(f"{tag} the retirement is journaled identically",
+          any(e["event"] == "retire" and e["detail"] == "merged into new@conf: 1 queued task(s), "
+              "3 unread notification(s) moved — fusion — ✓" for e in events), str(events))
+    out = b("retire", "old@conf", "--undo")
+    check(f"{tag} undo reactivates it", strip_newline(out.out) == "OK: agent 'old@conf' active again.",
+          out.out)
+
+
 def payload(a: Impl, b: Impl, tag: str) -> None:
     a("register", "alpha@conf")
     pushed = a("push", "alpha@conf", "big", "-", stdin=PAYLOAD)
@@ -477,7 +527,7 @@ def identity(a: Impl, b: Impl, tag: str) -> None:
 
 
 SCENARIOS = [lifecycle, refusals, priority, fencing, dead_letter, contention,
-             messages, wake_up, machine_queue, payload, worker, worker_failures, wake, supervise, identity]
+             messages, wake_up, machine_queue, retire, payload, worker, worker_failures, wake, supervise, identity]
 
 
 def main() -> int:

@@ -8,7 +8,7 @@ rules enforceable:
   1. BINDING — an agent instance belongs to the first machine that acts
      as it; no other machine may then claim its queue, publish, beat its
      heart, read its mailbox or take its wake lock in its name.
-  2. ORCHESTRATOR operations — cancel, requeue, rename, a forced publish,
+  2. ORCHESTRATOR operations — cancel, requeue, rename, retire, a forced publish,
      a broadcast to a pattern — need a principal listed in
      `policy.orchestrators` (default: the admin machines).
   3. ACCEPTS_FROM — who may push work to whom: the main defence against a
@@ -38,7 +38,7 @@ except ImportError:  # bare script usage
 
 # Operation → the argument naming the instance the caller acts as.
 ACTING = {
-    "register_agent": "name", "rename_agent": "old",
+    "register_agent": "name", "rename_agent": "old", "retire_agent": "name",
     "claim_task": "agent_name", "publish_result": "agent_name",
     "decline_task": "agent_name",
     "heartbeat": "agent", "touch_presence": "agent",
@@ -50,7 +50,7 @@ ACTING = {
 # Operations whose core function uses the name AS WRITTEN (no address
 # resolution): the literal name is what must be bound — resolving it here
 # could skip the check on an ambiguous bare harness the core accepts.
-_LITERAL = {"register_agent", "rename_agent", "publish_result", "decline_task",
+_LITERAL = {"register_agent", "rename_agent", "retire_agent", "publish_result", "decline_task",
             "touch_presence", "record_wake", "touch_identity", "acquire_wake_lock", "renew_wake_lock",
             "release_wake_lock"}
 DEFAULT_ORCHESTRATORS = ("role:admin",)
@@ -134,7 +134,7 @@ class Authz:
         return store.resolve_agent(name)
 
     def _orchestrator_op(self, op: str, arguments: dict) -> bool:
-        if op in ("cancel_task", "requeue_task", "rename_agent"):
+        if op in ("cancel_task", "requeue_task", "rename_agent", "retire_agent"):
             return True
         if op == "publish_result" and arguments.get("force"):
             return True
@@ -149,6 +149,10 @@ class Authz:
             return ([target], None) if error is None else ([], error)
         if op == "broadcast":
             return store.broadcast_recipients(arguments.get("scope", "*"))
+        if op == "retire_agent" and str(arguments.get("into") or "").strip():
+            # A merge hands the queued tasks to the successor: it receives work.
+            target, error = store.resolve_agent(str(arguments["into"]))
+            return ([target], None) if error is None else ([], error)
         return [], None
 
     def check(self, op: str, arguments: dict, machine: dict,
@@ -180,7 +184,7 @@ class Authz:
             return unresolved, None
         for target in recipients:
             refused = self._refuses(principals, target,
-                                    "work" if op == "push_task" else "messages")
+                                    "work" if op in ("push_task", "retire_agent") else "messages")
             if refused:
                 return refused, None
         if op in ("announce", "broadcast"):
@@ -200,6 +204,13 @@ class Authz:
             new_owner = registry.bound_machine(new)
             if new_owner and new_owner != machine["name"]:
                 return f"ERROR: agent '{new}' belongs to machine '{new_owner}'.", None
+        if op == "retire_agent" and machine["role"] != "admin":
+            # A merge into another machine's instance needs an admin machine.
+            into, _ = store.resolve_agent(str(arguments.get("into") or ""))
+            into_owner = registry.bound_machine(into) if into else None
+            if into_owner and into_owner != machine["name"]:
+                return (f"ERROR: agent '{into}' belongs to machine '{into_owner}' — only an "
+                        "admin machine merges across machines."), None
         if not acting:
             return None, None
         refused, reserved = registry.reserve(acting, machine["name"])

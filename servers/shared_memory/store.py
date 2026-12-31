@@ -347,7 +347,7 @@ def _migrate(conn: Connection) -> None:
     if "max_attempts" not in columns:
         _add_column(conn, "tasks", "max_attempts INTEGER NOT NULL DEFAULT 3")
     columns = conn.dialect.columns(conn, "agents")
-    for column in ("harness", "workspace", "cwd"):
+    for column in ("harness", "workspace", "cwd", "retired_at", "successor", "retire_reason"):
         if column not in columns:
             _add_column(conn, "agents", f"{column} TEXT NOT NULL DEFAULT ''")
     # Rows registered before the composed identity: their harness is their
@@ -403,6 +403,9 @@ def register_agent(
         return f"ERROR: '{name}' is reserved for the bus itself."
     harness, workspace = split_name(name)
     with _db() as conn, _write(conn):
+        retired = _retired_error(conn, name)
+        if retired:
+            return retired
         known = conn.execute("SELECT 1 FROM agents WHERE name=?", (name,)).fetchone()
         conn.execute(
             "INSERT INTO agents(name, description, registered_at, harness, workspace, cwd) "
@@ -436,6 +439,9 @@ def rename_agent(old: str, new: str) -> str:
         with _write(conn):
             if conn.execute("SELECT 1 FROM agents WHERE name=?", (old,)).fetchone() is None:
                 return f"ERROR: agent '{old}' not registered."
+            retired = _retired_error(conn, old)
+            if retired:
+                return retired
             if conn.execute("SELECT 1 FROM agents WHERE name=?", (new,)).fetchone():
                 return f"ERROR: agent '{new}' already exists — rename refused."
             conn.execute(
@@ -446,7 +452,8 @@ def rename_agent(old: str, new: str) -> str:
                 ("tasks", "agent"), ("results", "author"), ("events", "agent"),
                 ("notifications", "target"), ("notifications", "author"),
                 ("notification_cursor", "target"), ("channel", "author"),
-                ("channel_cursor", "agent"),
+                ("channel_cursor", "agent"), ("declines", "agent"), ("wake_locks", "agent"),
+                ("agents", "successor"),
             ):
                 conn.execute(f"UPDATE {table} SET {column}=? WHERE {column}=?", (new, old))
             if conn.execute("SELECT 1 FROM presence WHERE agent=?", (new,)).fetchone():
@@ -455,6 +462,99 @@ def rename_agent(old: str, new: str) -> str:
                 conn.execute("UPDATE presence SET agent=? WHERE agent=?", (new, old))
             _log_event(conn, "rename", agent=new, detail=f"was {old}")
     return f"OK: agent '{old}' renamed to '{new}'."
+
+
+def retire_agent(name: str, into: str = "", reason: str = "", undo: bool = False) -> str:
+    """Retire an identity for good, optionally merging it into an existing
+    successor (`into`): its queued tasks, unread notifications and refusals
+    move to the successor in one transaction; its history (journal,
+    results, read notifications, channel) stays under its own name. Refused
+    while it holds a claimed task or a live wake lock, and — without a
+    successor — while tasks wait in its queue. A retired name is then
+    refused everywhere with its successor named, ignored by broadcasts and
+    the supervisor, and cannot register again. `undo` reactivates it
+    (what moved stays with the successor)."""
+    name = name.strip().lower()
+    into = into.strip().lower()
+    reason = reason.strip()
+    if not name:
+        return "ERROR: empty agent name."
+    if name == SYSTEM_AUTHOR or is_machine_queue(name):
+        return f"ERROR: '{name}' cannot be retired."
+    with _db() as conn, _write(conn):
+        row = conn.execute("SELECT retired_at FROM agents WHERE name=?", (name,)).fetchone()
+        if row is None:
+            return f"ERROR: agent '{name}' not registered."
+        if undo:
+            if not row["retired_at"]:
+                return f"ERROR: agent '{name}' is not retired."
+            conn.execute("UPDATE agents SET retired_at='', successor='', retire_reason='' "
+                         "WHERE name=?", (name,))
+            _log_event(conn, "unretire", agent=name, detail=reason)
+            return f"OK: agent '{name}' active again."
+        if row["retired_at"]:
+            return _retired_error(conn, name)
+        successor = ""
+        if into:
+            successor, error = _resolve_target(conn, into)
+            if error:
+                return error
+            if successor == name:
+                return f"ERROR: agent '{name}' cannot be merged into itself."
+            if is_machine_queue(successor):
+                return f"ERROR: '{successor}' is a machine queue — not a successor."
+        _requeue_expired(conn)
+        claimed = [r["task_id"] for r in conn.execute(
+            "SELECT task_id FROM tasks WHERE agent=? AND status='claimed' ORDER BY task_id",
+            (name,))]
+        if claimed:
+            return (f"ERROR: agent '{name}' still holds claimed tasks ({', '.join(claimed)}) — "
+                    "let them finish or expire, or requeue them, then retire.")
+        now = _now()
+        lock = conn.execute("SELECT until FROM wake_locks WHERE agent=?", (name,)).fetchone()
+        if lock is not None and lock["until"] > now:
+            return f"ERROR: agent '{name}' is being woken (wake lock until {lock['until']})."
+        conn.execute("DELETE FROM wake_locks WHERE agent=?", (name,))
+        queued = [r["task_id"] for r in conn.execute(
+            "SELECT task_id FROM tasks WHERE agent=? AND status='queued' ORDER BY task_id",
+            (name,))]
+        if queued and not successor:
+            return (f"ERROR: tasks still wait in the queue of '{name}' ({', '.join(queued)}) — "
+                    "cancel them or name a successor (into).")
+        moved = 0
+        if successor:
+            conn.execute("UPDATE tasks SET agent=? WHERE agent=? AND status='queued'",
+                         (successor, name))
+            # Unread notifications get new sequence numbers: kept as they
+            # are, they could fall under the successor's read cursor.
+            cursor = conn.execute("SELECT last_seq FROM notification_cursor WHERE target=?",
+                                  (name,)).fetchone()
+            unread = conn.execute(
+                "SELECT seq, author, at, message, broadcast_id, reply_to, wake "
+                "FROM notifications WHERE target=? AND seq > ? ORDER BY seq",
+                (name, cursor["last_seq"] if cursor else 0)).fetchall()
+            for note in unread:
+                conn.execute(
+                    "INSERT INTO notifications(target, author, at, message, broadcast_id, "
+                    "reply_to, wake) VALUES(?,?,?,?,?,?,?)",
+                    (successor, note["author"], note["at"], note["message"],
+                     note["broadcast_id"], note["reply_to"], note["wake"]))
+                conn.execute("DELETE FROM notifications WHERE seq=?", (note["seq"],))
+            moved = len(unread)
+            conn.execute("DELETE FROM declines WHERE agent=? AND task_id IN "
+                         "(SELECT task_id FROM declines WHERE agent=?)", (name, successor))
+            conn.execute("UPDATE declines SET agent=? WHERE agent=?", (successor, name))
+            conn.execute("UPDATE agents SET successor=? WHERE successor=?", (successor, name))
+        conn.execute("DELETE FROM presence WHERE agent=?", (name,))
+        conn.execute("UPDATE agents SET retired_at=?, successor=?, retire_reason=? WHERE name=?",
+                     (now, successor, reason, name))
+        detail = (f"merged into {successor}: {len(queued)} queued task(s), {moved} unread "
+                  f"notification(s) moved" if successor else "retired")
+        _log_event(conn, "retire", agent=name, detail=detail + (f" — {reason}" if reason else ""))
+    if successor:
+        return (f"OK: agent '{name}' retired, merged into '{successor}' ({len(queued)} queued "
+                f"task(s), {moved} unread notification(s) moved).")
+    return f"OK: agent '{name}' retired."
 
 
 # What an import copies. Keyed tables keep their keys and refuse a key
@@ -684,7 +784,22 @@ def task_agent(task_id: str) -> str | None:
 
 
 def _known_agents(conn: Connection) -> list[str]:
-    return [r["name"] for r in conn.execute("SELECT name FROM agents ORDER BY name")]
+    """The active instances (a retired identity is no longer an address)."""
+    return [r["name"] for r in conn.execute(
+        "SELECT name FROM agents WHERE retired_at = '' ORDER BY name")]
+
+
+def _retired_error(conn: Connection, name: str) -> str | None:
+    """The refusal of a retired identity, naming its successor — None for
+    an active or unknown name."""
+    row = conn.execute("SELECT retired_at, successor FROM agents WHERE name=?",
+                       (name,)).fetchone()
+    if row is None or not row["retired_at"]:
+        return None
+    if row["successor"]:
+        return (f"ERROR: agent '{name}' is retired — merged into '{row['successor']}'; "
+                f"address '{row['successor']}'.")
+    return f"ERROR: agent '{name}' is retired."
 
 
 def _resolve_target(conn: Connection, text: str) -> tuple[str | None, str | None]:
@@ -700,6 +815,9 @@ def _resolve_target(conn: Connection, text: str) -> tuple[str | None, str | None
         return None, (
             f"ERROR: '{text}' is a pattern — reserved to broadcast, not a valid target."
         )
+    retired = _retired_error(conn, target)
+    if retired:
+        return None, retired
     if "@" in target:
         if conn.execute("SELECT 1 FROM agents WHERE name=?", (target,)).fetchone():
             return target, None
@@ -709,8 +827,8 @@ def _resolve_target(conn: Connection, text: str) -> tuple[str | None, str | None
         # was the bug: replies addressed to a shared name, read by nobody.
         candidates = [
             r["name"] for r in conn.execute(
-                "SELECT name FROM agents WHERE harness=? ORDER BY name", (target,)
-            )
+                "SELECT name FROM agents WHERE harness=? AND retired_at = '' ORDER BY name",
+                (target,))
         ]
         if len(candidates) == 1:
             return candidates[0], None
@@ -853,6 +971,9 @@ def claim_task(agent_name: str, lease_seconds: int = 900, task_id: str | None = 
             target, error = _resolve_target(conn, agent_name)
             if error:
                 return error
+            error = _retired_error(conn, by) if by else None
+            if error:
+                return error
             _requeue_expired(conn)
             if task_id is None:
                 row = conn.execute(
@@ -988,6 +1109,9 @@ def requeue_task(task_id: str) -> str:
             ).fetchone()
             if row is None:
                 return f"ERROR: unknown task '{task_id}'."
+            retired = _retired_error(conn, row["agent"])
+            if retired:
+                return retired
             if row["status"] == "queued":
                 return f"ERROR: task '{task_id}' is already queued."
             if row["status"] == "done":
@@ -1187,12 +1311,14 @@ def heartbeat(
 def touch_presence(agent: str, model: str | None = None) -> None:
     """Refresh last_seen only, keeping the declared TTL and capability card.
     Creates a default-TTL row for a previously absent agent; a blank name is
-    a silent no-op so the piggyback cannot fail. A `model` fills an empty
+    a silent no-op so the piggyback cannot fail, a retired one too. A `model` fills an empty
     slot only (environment echo never overrides a declaration)."""
     agent = agent.strip().lower()
     if not agent:
         return
     with _db() as conn:
+        if _retired_error(conn, agent):
+            return
         row = conn.execute(
             "SELECT ttl_seconds, capabilities, model FROM presence WHERE agent=?", (agent,)
         ).fetchone()
@@ -1221,6 +1347,8 @@ def touch_identity(identity: dict) -> None:
     if not name or not _NAME_RE.match(name) or name == SYSTEM_AUTHOR:
         return
     with _db() as conn, _write(conn):
+        if _retired_error(conn, name):
+            return
         if conn.execute("SELECT 1 FROM agents WHERE name=?", (name,)).fetchone() is None:
             harness, workspace = split_name(name)
             conn.execute(
@@ -1234,17 +1362,21 @@ def touch_identity(identity: dict) -> None:
     touch_presence(name, identity.get("model"))
 
 
-def list_presence() -> str:
-    """Return every known agent (registered or seen) with a computed status."""
+def list_presence(include_retired: bool = False) -> str:
+    """Return every known agent (registered or seen) with a computed status;
+    retired identities only with include_retired (status `retired`, with
+    their successor)."""
     with _db() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT a.name, a.description, a.harness, a.workspace, a.cwd,
+                   a.retired_at, a.successor,
                    p.last_seen, p.ttl_seconds, p.capabilities, p.model
             FROM agents a LEFT JOIN presence p ON a.name = p.agent
+            {"" if include_retired else "WHERE a.retired_at = ''"}
             UNION
             SELECT p.agent AS name, '' AS description, '' AS harness,
-                   '' AS workspace, '' AS cwd,
+                   '' AS workspace, '' AS cwd, '' AS retired_at, '' AS successor,
                    p.last_seen, p.ttl_seconds, p.capabilities, p.model
             FROM presence p
             WHERE p.agent NOT IN (SELECT name FROM agents)
@@ -1257,7 +1389,9 @@ def list_presence() -> str:
         last_seen = row["last_seen"]
         ttl = row["ttl_seconds"]
         caps = row["capabilities"] or "{}"
-        if last_seen is None:
+        if row["retired_at"]:
+            status = "retired"
+        elif last_seen is None:
             status = "unknown"
         else:
             deadline = datetime.fromisoformat(last_seen) + timedelta(seconds=ttl or 0)
@@ -1279,6 +1413,8 @@ def list_presence() -> str:
                 "description": row["description"] or "",
             }
         )
+        if row["retired_at"]:
+            result[-1]["successor"] = row["successor"] or None
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -1448,18 +1584,20 @@ def _expand_scope(conn: Connection, scope: str | list) -> tuple[list[str], str |
         if text.endswith("@*") and text.count("@") == 1:
             harness = text[:-2]
             names = [r["name"] for r in conn.execute(
-                "SELECT name FROM agents WHERE harness=? ORDER BY name", (harness,))]
+                "SELECT name FROM agents WHERE harness=? AND retired_at = '' ORDER BY name",
+                (harness,))]
             return names, None if names else f"ERROR: no instance of harness '{harness}'."
         if text.startswith("*@") and text.count("@") == 1:
             workspace = text[2:]
             names = [r["name"] for r in conn.execute(
-                "SELECT name FROM agents WHERE workspace=? ORDER BY name", (workspace,))]
+                "SELECT name FROM agents WHERE workspace=? AND retired_at = '' ORDER BY name",
+                (workspace,))]
             return names, None if names else f"ERROR: no agent in workspace '{workspace}'."
         if text.startswith("model:"):
             glob = text[len("model:"):]
             names = [r["agent"] for r in conn.execute(
                 "SELECT a.name AS agent, p.model FROM agents a "
-                "JOIN presence p ON p.agent = a.name ORDER BY a.name")
+                "JOIN presence p ON p.agent = a.name WHERE a.retired_at = '' ORDER BY a.name")
                 if r["model"] and fnmatch.fnmatchcase(r["model"].lower(), glob)]
             return names, None if names else f"ERROR: no instance with a model matching '{glob}'."
         if text.startswith("["):
@@ -1849,8 +1987,13 @@ def get_system_state() -> str:
             }
             for r in conn.execute(
                 "SELECT name, description, harness, workspace, cwd FROM agents "
-                "ORDER BY harness, workspace, name"
+                "WHERE retired_at = '' ORDER BY harness, workspace, name"
             )
+        }
+        retired = {
+            r["name"]: r["successor"] or None
+            for r in conn.execute(
+                "SELECT name, successor FROM agents WHERE retired_at <> '' ORDER BY name")
         }
         queues = {
             name: {
@@ -1870,6 +2013,7 @@ def get_system_state() -> str:
             """
             SELECT a.name, p.last_seen, p.ttl_seconds, p.model
             FROM agents a LEFT JOIN presence p ON a.name = p.agent
+            WHERE a.retired_at = ''
             UNION
             SELECT p.agent AS name, p.last_seen, p.ttl_seconds, p.model
             FROM presence p
@@ -1890,7 +2034,7 @@ def get_system_state() -> str:
             presence[r["name"]] = "alive" if now < deadline else "asleep"
     return json.dumps(
         {"agents": agents, "queues": queues, "completed_tasks": done,
-         "presence": presence, "models": models},
+         "presence": presence, "models": models, "retired": retired},
         indent=2,
         ensure_ascii=False,
     )

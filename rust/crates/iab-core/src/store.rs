@@ -100,7 +100,17 @@ fn has(columns: &[String], name: &str) -> bool {
 fn needs_migration<C: Connection>(conn: &mut C) -> Result<bool, Error> {
     let wanted: [(&str, &[&str]); 5] = [
         ("tasks", &["max_attempts"]),
-        ("agents", &["harness", "workspace", "cwd"]),
+        (
+            "agents",
+            &[
+                "harness",
+                "workspace",
+                "cwd",
+                "retired_at",
+                "successor",
+                "retire_reason",
+            ],
+        ),
         ("presence", &["model"]),
         ("notifications", &["broadcast_id", "reply_to", "wake"]),
         ("events", &["machine"]),
@@ -128,7 +138,14 @@ fn migrate<C: Connection>(conn: &mut C) -> Result<(), Error> {
         add_column(conn, "tasks", "max_attempts INTEGER NOT NULL DEFAULT 3")?;
     }
     let columns = conn.columns("agents")?;
-    for column in ["harness", "workspace", "cwd"] {
+    for column in [
+        "harness",
+        "workspace",
+        "cwd",
+        "retired_at",
+        "successor",
+        "retire_reason",
+    ] {
         if !has(&columns, column) {
             add_column(conn, "agents", &format!("{column} TEXT NOT NULL DEFAULT ''"))?;
         }
@@ -185,11 +202,33 @@ fn exists<C: Connection>(conn: &mut C, sql: &str, params: &[Value]) -> Result<bo
     Ok(!conn.query(sql, params)?.is_empty())
 }
 
+/// The active instances (a retired identity is no longer an address).
 fn known_agents<C: Connection>(conn: &mut C) -> Result<Vec<String>, Error> {
-    conn.query("SELECT name FROM agents ORDER BY name", &[])?
+    conn.query("SELECT name FROM agents WHERE retired_at = '' ORDER BY name", &[])?
         .iter()
         .map(|r| Ok(r.text("name")?.to_owned()))
         .collect()
+}
+
+/// The refusal of a retired identity, naming its successor — `None` for an
+/// active or unknown name.
+fn retired_error<C: Connection>(conn: &mut C, name: &str) -> Result<Option<String>, Error> {
+    let rows = conn.query(
+        "SELECT retired_at, successor FROM agents WHERE name=?",
+        &[name.into()],
+    )?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    if row.text("retired_at")?.is_empty() {
+        return Ok(None);
+    }
+    let successor = row.text("successor")?;
+    Ok(Some(if successor.is_empty() {
+        format!("ERROR: agent '{name}' is retired.")
+    } else {
+        format!("ERROR: agent '{name}' is retired — merged into '{successor}'; address '{successor}'.")
+    }))
 }
 
 /// Turn an address into one registered instance: an exact name, or a bare
@@ -205,6 +244,9 @@ fn resolve_target<C: Connection>(conn: &mut C, text: &str) -> Result<Answer<Stri
             "ERROR: '{text}' is a pattern — reserved to broadcast, not a valid target."
         )));
     }
+    if let Some(retired) = retired_error(conn, &target)? {
+        return Ok(Err(retired));
+    }
     if target.contains('@') {
         if exists(
             conn,
@@ -216,7 +258,7 @@ fn resolve_target<C: Connection>(conn: &mut C, text: &str) -> Result<Answer<Stri
     } else {
         let candidates: Vec<String> = conn
             .query(
-                "SELECT name FROM agents WHERE harness=? ORDER BY name",
+                "SELECT name FROM agents WHERE harness=? AND retired_at = '' ORDER BY name",
                 &[target.as_str().into()],
             )?
             .iter()
@@ -385,6 +427,9 @@ fn set_model<C: Connection>(conn: &mut C, agent: &str, model: &str, force: bool)
 /// agent); a `model` fills an empty slot only, never overrides a
 /// declaration.
 fn touch_presence<C: Connection>(conn: &mut C, agent: &str, model: Option<&str>) -> Result<(), Error> {
+    if retired_error(conn, agent)?.is_some() {
+        return Ok(());
+    }
     let rows = conn.query(
         "SELECT ttl_seconds, capabilities, model FROM presence WHERE agent=?",
         &[agent.into()],
@@ -471,7 +516,7 @@ fn expand_scope<C: Connection>(conn: &mut C, scope: &str) -> Result<Answer<Vec<S
     if text.matches('@').count() == 1 {
         if let Some(harness) = text.strip_suffix("@*") {
             let rows = conn.query(
-                "SELECT name FROM agents WHERE harness=? ORDER BY name",
+                "SELECT name FROM agents WHERE harness=? AND retired_at = '' ORDER BY name",
                 &[harness.into()],
             )?;
             return Ok(found(
@@ -481,7 +526,7 @@ fn expand_scope<C: Connection>(conn: &mut C, scope: &str) -> Result<Answer<Vec<S
         }
         if let Some(workspace) = text.strip_prefix("*@") {
             let rows = conn.query(
-                "SELECT name FROM agents WHERE workspace=? ORDER BY name",
+                "SELECT name FROM agents WHERE workspace=? AND retired_at = '' ORDER BY name",
                 &[workspace.into()],
             )?;
             return Ok(found(
@@ -493,7 +538,7 @@ fn expand_scope<C: Connection>(conn: &mut C, scope: &str) -> Result<Answer<Vec<S
     if let Some(glob) = text.strip_prefix("model:") {
         let rows = conn.query(
             "SELECT a.name AS agent, p.model FROM agents a \
-             JOIN presence p ON p.agent = a.name ORDER BY a.name",
+             JOIN presence p ON p.agent = a.name WHERE a.retired_at = '' ORDER BY a.name",
             &[],
         )?;
         let mut names = Vec::new();
@@ -768,7 +813,10 @@ impl Bus {
         }
         let (harness, workspace) = split_name(&name);
         let mut conn = self.connect()?;
-        write(&mut conn, |c| -> Result<(), Error> {
+        let refused = write(&mut conn, |c| -> Result<Option<String>, Error> {
+            if let Some(retired) = retired_error(c, &name)? {
+                return Ok(Some(retired));
+            }
             let known = exists(c, "SELECT 1 FROM agents WHERE name=?", &[name.as_str().into()])?;
             c.execute(
                 "INSERT INTO agents(name, description, registered_at, harness, workspace, cwd) \
@@ -791,9 +839,9 @@ impl Bus {
             if let Some(model) = model.filter(|m| !m.is_empty()) {
                 set_model(c, &name, strip(model), true)?;
             }
-            Ok(())
+            Ok(None)
         })?;
-        Ok(format!("OK: agent '{name}' registered."))
+        Ok(refused.unwrap_or_else(|| format!("OK: agent '{name}' registered.")))
     }
 
     /// Move an identity — queue, results, notifications, cursors, presence,
@@ -817,6 +865,9 @@ impl Bus {
             if !exists(c, "SELECT 1 FROM agents WHERE name=?", &[old.as_str().into()])? {
                 return Ok(format!("ERROR: agent '{old}' not registered."));
             }
+            if let Some(retired) = retired_error(c, &old)? {
+                return Ok(retired);
+            }
             if exists(c, "SELECT 1 FROM agents WHERE name=?", &[new.as_str().into()])? {
                 return Ok(format!("ERROR: agent '{new}' already exists — rename refused."));
             }
@@ -838,6 +889,9 @@ impl Bus {
                 ("notification_cursor", "target"),
                 ("channel", "author"),
                 ("channel_cursor", "agent"),
+                ("declines", "agent"),
+                ("wake_locks", "agent"),
+                ("agents", "successor"),
             ] {
                 c.execute(
                     &format!("UPDATE {table} SET {column}=? WHERE {column}=?"),
@@ -854,6 +908,191 @@ impl Bus {
             }
             log_event(c, "rename", None, Some(&new), &format!("was {old}"))?;
             Ok(format!("OK: agent '{old}' renamed to '{new}'."))
+        })
+    }
+
+    /// Retire an identity for good, optionally merging it into an existing
+    /// successor: its queued tasks, unread notifications and refusals move
+    /// in one transaction; its history stays under its own name. Refused
+    /// while it holds a claimed task or a live wake lock, and — without a
+    /// successor — while tasks wait in its queue. `undo` reactivates it.
+    pub fn retire_agent(&self, name: &str, into: &str, reason: &str, undo: bool) -> Result<String, Error> {
+        let (name, into) = (fold(name), fold(into));
+        let reason = strip(reason).to_owned();
+        if name.is_empty() {
+            return Ok("ERROR: empty agent name.".to_owned());
+        }
+        if name == SYSTEM_AUTHOR || is_machine_queue(&name) {
+            return Ok(format!("ERROR: '{name}' cannot be retired."));
+        }
+        let mut conn = self.connect()?;
+        write(&mut conn, |c| -> Result<String, Error> {
+            let rows = c.query(
+                "SELECT retired_at FROM agents WHERE name=?",
+                &[name.as_str().into()],
+            )?;
+            let Some(row) = rows.first() else {
+                return Ok(format!("ERROR: agent '{name}' not registered."));
+            };
+            let was_retired = !row.text("retired_at")?.is_empty();
+            if undo {
+                if !was_retired {
+                    return Ok(format!("ERROR: agent '{name}' is not retired."));
+                }
+                c.execute(
+                    "UPDATE agents SET retired_at='', successor='', retire_reason='' WHERE name=?",
+                    &[name.as_str().into()],
+                )?;
+                log_event(c, "unretire", None, Some(&name), &reason)?;
+                return Ok(format!("OK: agent '{name}' active again."));
+            }
+            if let Some(retired) = retired_error(c, &name)? {
+                return Ok(retired);
+            }
+            let mut successor = String::new();
+            if !into.is_empty() {
+                successor = match resolve_target(c, &into)? {
+                    Ok(found) => found,
+                    Err(error) => return Ok(error),
+                };
+                if successor == name {
+                    return Ok(format!("ERROR: agent '{name}' cannot be merged into itself."));
+                }
+                if is_machine_queue(&successor) {
+                    return Ok(format!(
+                        "ERROR: '{successor}' is a machine queue — not a successor."
+                    ));
+                }
+            }
+            requeue_expired(c)?;
+            let claimed = names_of(
+                &c.query(
+                    "SELECT task_id FROM tasks WHERE agent=? AND status='claimed' ORDER BY task_id",
+                    &[name.as_str().into()],
+                )?,
+                "task_id",
+            )?;
+            if !claimed.is_empty() {
+                return Ok(format!(
+                    "ERROR: agent '{name}' still holds claimed tasks ({}) — let them finish or \
+                     expire, or requeue them, then retire.",
+                    claimed.join(", ")
+                ));
+            }
+            let now = clock::now_iso();
+            let locks = c.query(
+                "SELECT until FROM wake_locks WHERE agent=?",
+                &[name.as_str().into()],
+            )?;
+            if let Some(lock) = locks.first() {
+                let until = lock.text("until")?;
+                if until > now.as_str() {
+                    return Ok(format!(
+                        "ERROR: agent '{name}' is being woken (wake lock until {until})."
+                    ));
+                }
+            }
+            c.execute("DELETE FROM wake_locks WHERE agent=?", &[name.as_str().into()])?;
+            let queued = names_of(
+                &c.query(
+                    "SELECT task_id FROM tasks WHERE agent=? AND status='queued' ORDER BY task_id",
+                    &[name.as_str().into()],
+                )?,
+                "task_id",
+            )?;
+            if !queued.is_empty() && successor.is_empty() {
+                return Ok(format!(
+                    "ERROR: tasks still wait in the queue of '{name}' ({}) — cancel them or name a \
+                     successor (into).",
+                    queued.join(", ")
+                ));
+            }
+            let mut moved = 0;
+            if !successor.is_empty() {
+                c.execute(
+                    "UPDATE tasks SET agent=? WHERE agent=? AND status='queued'",
+                    &[successor.as_str().into(), name.as_str().into()],
+                )?;
+                // Unread notifications get new sequence numbers: kept as they
+                // are, they could fall under the successor's read cursor.
+                let cursor = c.query(
+                    "SELECT last_seq FROM notification_cursor WHERE target=?",
+                    &[name.as_str().into()],
+                )?;
+                let cursor = match cursor.first() {
+                    Some(row) => row.int("last_seq")?,
+                    None => 0,
+                };
+                let unread = c.query(
+                    "SELECT seq, author, at, message, broadcast_id, reply_to, wake \
+                     FROM notifications WHERE target=? AND seq > ? ORDER BY seq",
+                    &[name.as_str().into(), cursor.into()],
+                )?;
+                for note in &unread {
+                    c.execute(
+                        "INSERT INTO notifications(target, author, at, message, broadcast_id, \
+                         reply_to, wake) VALUES(?,?,?,?,?,?,?)",
+                        &[
+                            successor.as_str().into(),
+                            note.text("author")?.into(),
+                            note.text("at")?.into(),
+                            note.text("message")?.into(),
+                            note.opt_int("broadcast_id")?.into(),
+                            note.opt_int("reply_to")?.into(),
+                            note.int("wake")?.into(),
+                        ],
+                    )?;
+                    c.execute(
+                        "DELETE FROM notifications WHERE seq=?",
+                        &[note.int("seq")?.into()],
+                    )?;
+                }
+                moved = unread.len();
+                c.execute(
+                    "DELETE FROM declines WHERE agent=? AND task_id IN \
+                     (SELECT task_id FROM declines WHERE agent=?)",
+                    &[name.as_str().into(), successor.as_str().into()],
+                )?;
+                c.execute(
+                    "UPDATE declines SET agent=? WHERE agent=?",
+                    &[successor.as_str().into(), name.as_str().into()],
+                )?;
+                c.execute(
+                    "UPDATE agents SET successor=? WHERE successor=?",
+                    &[successor.as_str().into(), name.as_str().into()],
+                )?;
+            }
+            c.execute("DELETE FROM presence WHERE agent=?", &[name.as_str().into()])?;
+            c.execute(
+                "UPDATE agents SET retired_at=?, successor=?, retire_reason=? WHERE name=?",
+                &[
+                    now.as_str().into(),
+                    successor.as_str().into(),
+                    reason.as_str().into(),
+                    name.as_str().into(),
+                ],
+            )?;
+            let mut detail = if successor.is_empty() {
+                "retired".to_owned()
+            } else {
+                format!(
+                    "merged into {successor}: {} queued task(s), {moved} unread notification(s) moved",
+                    queued.len()
+                )
+            };
+            if !reason.is_empty() {
+                detail.push_str(&format!(" — {reason}"));
+            }
+            log_event(c, "retire", None, Some(&name), &detail)?;
+            Ok(if successor.is_empty() {
+                format!("OK: agent '{name}' retired.")
+            } else {
+                format!(
+                    "OK: agent '{name}' retired, merged into '{successor}' ({} queued task(s), \
+                     {moved} unread notification(s) moved).",
+                    queued.len()
+                )
+            })
         })
     }
 
@@ -960,6 +1199,11 @@ impl Bus {
                 Ok(target) => target,
                 Err(error) => return Ok(error),
             };
+            if !by.is_empty() {
+                if let Some(retired) = retired_error(c, &by)? {
+                    return Ok(retired);
+                }
+            }
             requeue_expired(c)?;
             let row = match task_id {
                 None => {
@@ -1144,6 +1388,9 @@ impl Bus {
             let Some(row) = rows.first() else {
                 return Ok(format!("ERROR: unknown task '{task_id}'."));
             };
+            if let Some(retired) = retired_error(c, row.text("agent")?)? {
+                return Ok(retired);
+            }
             let status = row.text("status")?;
             if status == "queued" {
                 return Ok(format!("ERROR: task '{task_id}' is already queued."));
@@ -1394,7 +1641,10 @@ impl Bus {
             return Ok(());
         }
         let mut conn = self.connect()?;
-        write(&mut conn, |c| -> Result<(), Error> {
+        let retired = write(&mut conn, |c| -> Result<bool, Error> {
+            if retired_error(c, &name)?.is_some() {
+                return Ok(true);
+            }
             if exists(c, "SELECT 1 FROM agents WHERE name=?", &[name.as_str().into()])? {
                 if !identity.cwd.is_empty() {
                     c.execute(
@@ -1402,7 +1652,7 @@ impl Bus {
                         &[identity.cwd.as_str().into(), name.as_str().into()],
                     )?;
                 }
-                return Ok(());
+                return Ok(false);
             }
             let (harness, workspace) = split_name(&name);
             c.execute(
@@ -1417,25 +1667,40 @@ impl Bus {
                     identity.cwd.as_str().into(),
                 ],
             )?;
-            log_event(c, "register", None, Some(&name), "auto (connected client)")
+            log_event(c, "register", None, Some(&name), "auto (connected client)")?;
+            Ok(false)
         })?;
+        if retired {
+            return Ok(());
+        }
         touch_presence(&mut conn, &name, identity.model.as_deref())
     }
 
-    /// Every known agent (registered or seen) with a computed status.
-    pub fn list_presence(&self) -> Result<String, Error> {
+    /// Every known agent (registered or seen) with a computed status;
+    /// retired identities only with `include_retired` (status `retired`,
+    /// with their successor).
+    pub fn list_presence(&self, include_retired: bool) -> Result<String, Error> {
         let mut conn = self.connect()?;
+        let only_active = if include_retired {
+            ""
+        } else {
+            "WHERE a.retired_at = '' "
+        };
         let rows = conn.query(
-            "SELECT a.name, a.description, a.harness, a.workspace, a.cwd, \
-                    p.last_seen, p.ttl_seconds, p.capabilities, p.model \
-             FROM agents a LEFT JOIN presence p ON a.name = p.agent \
-             UNION \
-             SELECT p.agent AS name, '' AS description, '' AS harness, \
-                    '' AS workspace, '' AS cwd, \
-                    p.last_seen, p.ttl_seconds, p.capabilities, p.model \
-             FROM presence p \
-             WHERE p.agent NOT IN (SELECT name FROM agents) \
-             ORDER BY harness, workspace, name",
+            &format!(
+                "SELECT a.name, a.description, a.harness, a.workspace, a.cwd, \
+                        a.retired_at, a.successor, \
+                        p.last_seen, p.ttl_seconds, p.capabilities, p.model \
+                 FROM agents a LEFT JOIN presence p ON a.name = p.agent \
+                 {only_active}\
+                 UNION \
+                 SELECT p.agent AS name, '' AS description, '' AS harness, \
+                        '' AS workspace, '' AS cwd, '' AS retired_at, '' AS successor, \
+                        p.last_seen, p.ttl_seconds, p.capabilities, p.model \
+                 FROM presence p \
+                 WHERE p.agent NOT IN (SELECT name FROM agents) \
+                 ORDER BY harness, workspace, name"
+            ),
             &[],
         )?;
         let now = clock::now();
@@ -1462,11 +1727,20 @@ impl Bus {
                 "model".into(),
                 none_if_empty(row.opt_text("model")?.unwrap_or_default()),
             );
-            entry.insert("status".into(), json!(presence_status(now, last_seen, ttl)?));
+            let retired = !row.text("retired_at")?.is_empty();
+            let status = if retired {
+                "retired"
+            } else {
+                presence_status(now, last_seen, ttl)?
+            };
+            entry.insert("status".into(), json!(status));
             entry.insert("last_seen".into(), json!(last_seen));
             entry.insert("ttl_seconds".into(), json!(ttl));
             entry.insert("capabilities".into(), serde_json::from_str::<Json>(capabilities)?);
             entry.insert("description".into(), json!(row.text("description")?));
+            if retired {
+                entry.insert("successor".into(), none_if_empty(row.text("successor")?));
+            }
             result.push(Json::Object(entry));
         }
         Ok(pytext::dumps(&result)?)
@@ -1859,7 +2133,7 @@ impl Bus {
         let mut agents = Map::new();
         let rows = conn.query(
             "SELECT name, description, harness, workspace, cwd FROM agents \
-             ORDER BY harness, workspace, name",
+             WHERE retired_at = '' ORDER BY harness, workspace, name",
             &[],
         )?;
         for row in &rows {
@@ -1871,6 +2145,16 @@ impl Bus {
                     "workspace": none_if_empty(row.text("workspace")?),
                     "cwd": none_if_empty(row.text("cwd")?),
                 }),
+            );
+        }
+        let mut retired = Map::new();
+        for row in &conn.query(
+            "SELECT name, successor FROM agents WHERE retired_at <> '' ORDER BY name",
+            &[],
+        )? {
+            retired.insert(
+                row.text("name")?.to_owned(),
+                none_if_empty(row.text("successor")?),
             );
         }
         let mut queues = Map::new();
@@ -1896,6 +2180,7 @@ impl Bus {
         let presence_rows = conn.query(
             "SELECT a.name, p.last_seen, p.ttl_seconds, p.model \
              FROM agents a LEFT JOIN presence p ON a.name = p.agent \
+             WHERE a.retired_at = '' \
              UNION \
              SELECT p.agent AS name, p.last_seen, p.ttl_seconds, p.model \
              FROM presence p \
@@ -1920,6 +2205,7 @@ impl Bus {
         state.insert("completed_tasks".into(), json!(done));
         state.insert("presence".into(), Json::Object(presence));
         state.insert("models".into(), Json::Object(models));
+        state.insert("retired".into(), Json::Object(retired));
         Ok(pytext::dumps_indented(&state)?)
     }
 

@@ -1,4 +1,4 @@
-//! The 24 tools as `servers/shared_memory/server.py` declares them: names,
+//! The 25 tools as `servers/shared_memory/server.py` declares them: names,
 //! descriptions, parameters, types and defaults, so that both servers
 //! announce the same interface (`CONTRAT.md`, § 12).
 
@@ -96,6 +96,32 @@ pub const TOOLS: &[Spec] = &[
                 name: "new",
                 kind: Kind::Str,
                 default: None,
+            },
+        ],
+    },
+    Spec {
+        name: "retire_agent",
+        description: "Retire an identity for good, merging it into an existing successor `into` (its queued tasks, unread notifications and refusals move; its history stays); a retired name is then refused everywhere with its successor named — refused while it holds a claimed task, or without `into` while tasks wait; `undo` reactivates it.",
+        params: &[
+            Param {
+                name: "name",
+                kind: Kind::Str,
+                default: None,
+            },
+            Param {
+                name: "into",
+                kind: Kind::Str,
+                default: Some(Fallback::Str("")),
+            },
+            Param {
+                name: "reason",
+                kind: Kind::Str,
+                default: Some(Fallback::Str("")),
+            },
+            Param {
+                name: "undo",
+                kind: Kind::Bool,
+                default: Some(Fallback::Bool(false)),
             },
         ],
     },
@@ -320,8 +346,12 @@ pub const TOOLS: &[Spec] = &[
     },
     Spec {
         name: "list_presence",
-        description: "List every known agent instance (harness, workspace, cwd, declared model) with its computed presence status and capability card.",
-        params: &[],
+        description: "List every known agent instance (harness, workspace, cwd, declared model) with its computed presence status and capability card; retired identities only with include_retired (status `retired`, with their successor).",
+        params: &[Param {
+            name: "include_retired",
+            kind: Kind::Bool,
+            default: Some(Fallback::Bool(false)),
+        }],
     },
     Spec {
         name: "announce",

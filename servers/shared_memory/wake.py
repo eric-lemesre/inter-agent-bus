@@ -358,14 +358,22 @@ def supervise(interval: float = 60.0, once: bool = False, dry_run: bool = False,
         return 0
     _log(f"supervising {', '.join(names)} on {host} (interval {interval:g}s)")
     running: dict[str, threading.Thread] = {}
+    retired: set[str] = set()
 
     def run(name: str) -> None:
         result = wake_agent(name, roster, dry_run=dry_run, host=host)
         if result != "NO_SIGNAL":
+            # A retired identity is reported once, then left alone: the
+            # roster still declares it, the bus refuses it for good.
+            if f"agent '{name}' is retired" in result:
+                retired.add(name)
+                result += " — no longer supervised (remove it from the roster)"
             _log(f"{name}: {result}")
 
     while True:
         for name in names:
+            if name in retired:
+                continue
             thread = running.get(name)
             if thread is not None and thread.is_alive():
                 continue

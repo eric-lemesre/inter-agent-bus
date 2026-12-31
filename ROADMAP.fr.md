@@ -489,6 +489,38 @@ X ». Livrée en un lot, Python et Rust ensemble :
 - **`launch.after_seconds`** — un superviseur ne prend le relais d'une
   file de machine que si personne n'a pris une tâche à temps.
 
+## Phase 12 — Retrait et fusion d'identités — **livrée**
+
+Demande du 2026-11-13 (cas réel : une identité fondue dans une autre qui
+existait déjà, ce que `rename` refuse ; le contournement était une
+description « RETIRÉ », qui ne changeait rien : l'ancien nom continuait
+de recevoir du travail que personne ne réclamait). Conception validée
+par le porteur le même jour. Python et Rust ensemble :
+
+- **`retire_agent` / `iab retire <nom> [--into <successeur>]`** — une
+  seule opération : retirer avec un successeur, *c'est* fusionner. La
+  ligne reste, marquée (`retired_at`, `successor`, `retire_reason`,
+  migration additive) : une suppression laisserait n'importe quel
+  heartbeat recréer le nom.
+- **Ce qui passe, en une transaction courte** : tâches en file, refus et
+  notifications non lues (réinsérées sous de nouveaux numéros, pour
+  qu'aucune ne tombe sous le curseur de lecture du successeur).
+  L'historique reste sous l'ancien nom : il dit vrai sur qui a fait
+  quoi.
+- **Refus** : tant qu'une tâche est réclamée (l'agent travaille encore)
+  ou qu'un verrou de réveil est actif ; sans successeur, tant que des
+  tâches attendent.
+- **Le nom retiré** est refusé partout en nommant son successeur (échec
+  explicite plutôt qu'une redirection silencieuse qui ferait durer
+  l'ancien nom), ne peut plus s'enregistrer, est ignoré des diffusions,
+  de la présence, de l'état et d'`iab supervise` (signalé une fois).
+  `iab presence --all` le liste ; `--undo` le réactive.
+- **Moyeu** : opération d'orchestrateur ; fusionner dans l'instance
+  d'une autre machine demande une machine admin ; l'`accepts_from` du
+  successeur s'applique (il reçoit du travail).
+- Corrigé au passage : `rename` emporte désormais les refus (`declines`)
+  et les verrous de réveil, oubliés en 0.16.0.
+
 
 
 Depuis une session Claude Code fraîche, sans configuration projet :

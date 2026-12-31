@@ -27,7 +27,7 @@ except ImportError:  # bare script usage
 # The store functions a client may call through a backend — the contract
 # a hub exposes, one route per operation. Anything else is local.
 OPERATIONS = frozenset({
-    "register_agent", "rename_agent",
+    "register_agent", "rename_agent", "retire_agent",
     "push_task", "wait_for_task", "claim_task", "publish_result",
     "cancel_task", "requeue_task", "decline_task", "extend_lease", "read_result",
     "heartbeat", "touch_presence", "touch_identity", "list_presence",
