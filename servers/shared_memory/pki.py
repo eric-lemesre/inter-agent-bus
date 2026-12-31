@@ -150,11 +150,18 @@ def load_cert_der(data: bytes) -> x509.Certificate:
     return x509.load_der_x509_certificate(data)
 
 
-def issued_by(cert: x509.Certificate, ca_cert: x509.Certificate) -> bool:
-    """Was `cert` signed by `ca_cert` (and within its validity window)?"""
+def signed_by(cert: x509.Certificate, ca_cert: x509.Certificate) -> bool:
+    """Was `cert` signed by `ca_cert`, expired or not?"""
     try:
         cert.verify_directly_issued_by(ca_cert)
     except (InvalidSignature, ValueError, TypeError):
+        return False
+    return True
+
+
+def issued_by(cert: x509.Certificate, ca_cert: x509.Certificate) -> bool:
+    """Was `cert` signed by `ca_cert` (and within its validity window)?"""
+    if not signed_by(cert, ca_cert):
         return False
     now = _utcnow()
     return cert.not_valid_before_utc <= now <= cert.not_valid_after_utc

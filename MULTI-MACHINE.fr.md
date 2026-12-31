@@ -334,6 +334,20 @@ Chaque appairage et chaque révocation sont journalisés et annoncés sur
 le canal (sujet `machines`, auteur `bus`). Une machine restée hors ligne
 plus de 30 jours doit être appairée de nouveau.
 
+La machine du moyeu ne le peut pas : appairée de nouveau avec sa clé
+fichier, elle ne serait plus admin. Quand son certificat a expiré, lancer
+sur le moyeu, sous l'utilisateur du moyeu (avec ses `IAB_HUB_HOME` et
+`IAB_MACHINE_DIR`, s'ils sont posés) :
+
+```sh
+iab hub readmit
+```
+
+Même clé, même rôle, un nouveau certificat qu'un moyeu en marche accepte
+aussitôt. Une machine révoquée est refusée. Ne jamais révoquer cette
+machine pour la réparer. Un `iab ping` quotidien garde renouvelé le
+certificat d'une machine inactive.
+
 ## Autorisation
 
 Chaque requête vient d'une machine authentifiée, ce qui rend trois
