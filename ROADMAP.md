@@ -490,7 +490,7 @@ task to a worker, see it executed by a headless `iab worker`, read the
 result, and run a reliable driver review on a diff — without a single
 `python -c`, with a consultable history (`iab log`).
 
-## Phase 13 — Alert subscriptions, confirmed launches — **developed, unreleased**
+## Phase 13 — Alert subscriptions, confirmed launches — **delivered**
 
 Request of 2026-12-30: an agent subscribes to be told instead of arming a
 wait; without an open session, the author confirms the launch; not every
@@ -511,7 +511,7 @@ decides what becomes of old tasks. Python and Rust together:
   the bus does not see whether a person confirmed: the client's `ask` rule
   enforces it.
 
-## Phase 14 — Purge of old history — **developed, unreleased**
+## Phase 14 — Purge of old history — **delivered**
 
 Request of 2026-12-30. `iab purge` (Python and Rust): settled tasks, read
 notifications, channel and journal after 90 days, launch requests 30 days

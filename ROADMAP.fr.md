@@ -529,7 +529,7 @@ headless, lire le résultat, et lancer une revue driver fiable sur un
 diff — sans un seul `python -c`, avec un historique consultable
 (`iab log`).
 
-## Phase 13 — Inscription aux alertes, lancement confirmé — **développée, non publiée**
+## Phase 13 — Inscription aux alertes, lancement confirmé — **livrée**
 
 Demande du 2026-12-30 : un agent s'inscrit pour être averti au lieu
 d'armer une attente ; sans session ouverte, l'émetteur confirme le
@@ -551,7 +551,7 @@ et Rust ensemble :
   distinguées, et le bus ne voit pas si un humain a confirmé : la règle
   `ask` du client l'impose.
 
-## Phase 14 — Purge de l'ancien historique — **développée, non publiée**
+## Phase 14 — Purge de l'ancien historique — **livrée**
 
 Demande du 2026-12-30. `iab purge` (Python et Rust) : tâches soldées,
 notifications lues, canal et journal après 90 jours, demandes de lancement
